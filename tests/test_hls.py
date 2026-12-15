@@ -194,3 +194,45 @@ media.m3u8
     monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
     with pytest.raises(hls.UnsupportedHLSError, match="annidata"):
         hls.download_hls("https://cdn.example/master.m3u8", tmp_path / "nested.ts")
+
+
+def test_hls_rejects_advanced_variable_directives(tmp_path, monkeypatch):
+    playlist = b"""#EXTM3U
+#EXT-X-DEFINE:NAME="segment",VALUE="seg.ts"
+#EXTINF:4,
+{$segment}
+#EXT-X-ENDLIST
+"""
+    monkeypatch.setattr(
+        hls, "_open",
+        lambda url, timeout: Response(playlist, "https://cdn.example/list.m3u8"),
+    )
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+
+    with pytest.raises(hls.UnsupportedHLSError, match="direttive HLS avanzate"):
+        hls.download_hls("https://cdn.example/list.m3u8", tmp_path / "variable.ts")
+
+
+def test_hls_enforces_total_download_size_and_cleans_partial(tmp_path, monkeypatch):
+    playlist = b"""#EXTM3U
+#EXTINF:4,
+one.ts
+#EXTINF:4,
+two.ts
+#EXT-X-ENDLIST
+"""
+    bodies = {
+        "https://cdn.example/list.m3u8": playlist,
+        "https://cdn.example/one.ts": b"123",
+        "https://cdn.example/two.ts": b"456",
+    }
+    monkeypatch.setattr(hls, "_open", lambda url, timeout: Response(bodies[url], url))
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    monkeypatch.setattr(hls, "MAX_TOTAL_BYTES", 5)
+    target = tmp_path / "limited.ts"
+
+    with pytest.raises(hls.UnsupportedHLSError, match="limite totale"):
+        hls.download_hls("https://cdn.example/list.m3u8", target)
+
+    assert not target.exists()
+    assert not (tmp_path / "limited.ts.part").exists()
