@@ -119,3 +119,77 @@ seg.ts
 
     assert not target.exists()
     assert not (tmp_path / "cancelled.ts.part").exists()
+
+
+def test_master_selects_highest_compatible_variant():
+    master = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360
+low/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4200000,AVERAGE-BANDWIDTH=3800000,RESOLUTION=1920x1080
+high/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=60000000,RESOLUTION=7680x4320
+huge/index.m3u8
+"""
+    selected = hls._select_master_variant(master, "https://cdn.example/master.m3u8")
+    assert selected == "https://cdn.example/high/index.m3u8"
+
+
+def test_master_rejects_external_audio_rendition():
+    master = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="audio"
+video.m3u8
+"""
+    with pytest.raises(hls.UnsupportedHLSError, match="tracce audio"):
+        hls._select_master_variant(master, "https://cdn.example/master.m3u8")
+
+
+def test_master_downloads_selected_variant(tmp_path, monkeypatch):
+    master = b"""#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+high.m3u8
+"""
+    media = b"""#EXTM3U
+#EXTINF:4,
+segment.ts
+#EXT-X-ENDLIST
+"""
+    bodies = {
+        "https://cdn.example/master.m3u8": master,
+        "https://cdn.example/high.m3u8": media,
+        "https://cdn.example/segment.ts": b"HD-VIDEO",
+    }
+    calls = []
+
+    def fake_open(url, timeout):
+        calls.append(url)
+        return Response(bodies[url], url)
+
+    monkeypatch.setattr(hls, "_open", fake_open)
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    target = tmp_path / "master-output.ts"
+    hls.download_hls("https://cdn.example/master.m3u8", target)
+
+    assert target.read_bytes() == b"HD-VIDEO"
+    assert "https://cdn.example/high.m3u8" in calls
+    assert "https://cdn.example/low.m3u8" not in calls
+
+
+def test_master_rejects_nested_master(tmp_path, monkeypatch):
+    master = b"""#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+nested.m3u8
+"""
+    nested = b"""#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x180
+media.m3u8
+"""
+    bodies = {
+        "https://cdn.example/master.m3u8": master,
+        "https://cdn.example/nested.m3u8": nested,
+    }
+    monkeypatch.setattr(hls, "_open", lambda url, timeout: Response(bodies[url], url))
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    with pytest.raises(hls.UnsupportedHLSError, match="annidata"):
+        hls.download_hls("https://cdn.example/master.m3u8", tmp_path / "nested.ts")
