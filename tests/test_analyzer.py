@@ -145,3 +145,48 @@ def test_analyzer_respects_page_limit(monkeypatch):
     analyzer.analyze_url("https://site.example/one", max_pages=1, max_depth=2)
 
     assert visited == ["https://site.example/one"]
+
+def test_analyzer_extracts_explicit_media_urls_from_inline_script(monkeypatch):
+    class ScriptResponse(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b'<script>window.player = {"file": "https:\\/\\/cdn.example\\/video.mp4?token=abc", '
+                b'"fallback": "/media/backup.webm"};</script>'
+            )
+
+    class ScriptOpener:
+        def open(self, request, timeout=0):
+            return ScriptResponse()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: ScriptOpener())
+    candidates = analyzer.analyze_url("https://site.example/watch")
+    assert [item.url for item in candidates] == [
+        "https://cdn.example/video.mp4?token=abc",
+        "https://site.example/media/backup.webm",
+    ]
+
+
+def test_analyzer_extracts_iframe_and_data_video_attributes(monkeypatch):
+    pages = {
+        "https://site.example/watch": b'<iframe src="/embed/player"></iframe><div data-hls="/streams/live.m3u8"></div>',
+        "https://site.example/embed/player": b'<video src="/media/embedded.mp4"></video>',
+    }
+    class PageResponse(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+            self.headers = FakeHeaders({"Content-Length": "10"})
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            return pages[self.url]
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            return PageResponse(request.full_url)
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+    candidates = analyzer.analyze_url("https://site.example/watch", max_pages=5)
+    assert [item.url for item in candidates] == [
+        "https://site.example/streams/live.m3u8",
+        "https://site.example/media/embedded.mp4",
+    ]
