@@ -16,7 +16,7 @@ _PAGE_LIMIT = 15
 _DEPTH_LIMIT = 2
 _MAX_HTML_BYTES = 512_000
 _SCRIPT_MEDIA_RE = re.compile(
-    r'''(?P<url>(?:https?:)?(?:(?:\\/){2}|//|/)[^"'\\s<>]*\\.(?:mp4|m4v|webm|mov|mkv|avi|m3u8|mpd)(?:[?#][^"'\\s<>]*)?)''',
+    r'''(?P<url>(?:https?:)?(?:(?:\/){2}|//|/)[^"'\s<>]*\.(?:mp4|m4v|webm|mov|mkv|avi|m3u8|mpd)(?:[?#][^"'\s<>]*)?)''',
     re.IGNORECASE,
 )
 
@@ -146,7 +146,7 @@ def analyze_url(
                 media = []
                 # Extract explicit media URLs from inline player data; never execute scripts.
                 for chunk in parser.script_chunks:
-                    normalized = chunk.replace(r"\\/", "/").replace(r"\\u002F", "/")
+                    normalized = chunk.replace(r"\/", "/").replace(r"\u002F", "/")
                     parser.urls.extend(
                         match.group("url") for match in _SCRIPT_MEDIA_RE.finditer(normalized)
                     )
