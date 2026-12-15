@@ -121,7 +121,8 @@ seg.ts
     assert not (tmp_path / "cancelled.ts.part").exists()
 
 
-def test_master_selects_highest_compatible_variant():
+def test_master_selects_highest_compatible_variant(monkeypatch):
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
     master = """#EXTM3U
 #EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360
 low/index.m3u8
