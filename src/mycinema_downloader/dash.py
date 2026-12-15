@@ -167,11 +167,15 @@ def _parse_mpd(data: bytes, mpd_url: str) -> list[str]:
     representation = representations[0]
     representation_base = _effective_base(adaptation_base, representation)
 
-    template = _child(representation, "SegmentTemplate")\n    if template is None:\n        template = _child(adaptation, "SegmentTemplate")
+    template = _child(representation, "SegmentTemplate")
+    if template is None:
+        template = _child(adaptation, "SegmentTemplate")
     if template is not None:
         return _template_urls(template, representation, period_duration, representation_base)
 
-    segment_list = _child(representation, "SegmentList")\n    if segment_list is None:\n        segment_list = _child(adaptation, "SegmentList")
+    segment_list = _child(representation, "SegmentList")
+    if segment_list is None:
+        segment_list = _child(adaptation, "SegmentList")
     if segment_list is not None:
         urls = []
         initialization = _child(segment_list, "Initialization")
