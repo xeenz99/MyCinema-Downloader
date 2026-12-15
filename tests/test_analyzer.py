@@ -145,3 +145,28 @@ def test_analyzer_respects_page_limit(monkeypatch):
     analyzer.analyze_url("https://site.example/one", max_pages=1, max_depth=2)
 
     assert visited == ["https://site.example/one"]
+
+
+def test_analyzer_extracts_explicit_video_urls_from_inline_scripts_without_execution(monkeypatch):
+    class ScriptResponse(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b'<html><script type="application/json">'
+                b'{"sources":[{"file":"https:\\/\\/cdn.example\\/movie.mp4?token=abc"},'
+                b'{"file":"/media/episode.webm"}]}'
+                b'</script><script>const poster = "/img/poster.jpg";</script></html>'
+            )
+
+    class ScriptOpener:
+        def open(self, request, timeout=0):
+            return ScriptResponse()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: ScriptOpener())
+
+    candidates = analyzer.analyze_url("https://site.example/watch")
+
+    assert [item.url for item in candidates] == [
+        "https://cdn.example/movie.mp4?token=abc",
+        "https://site.example/media/episode.webm",
+    ]
