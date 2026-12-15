@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from .analyzer import MediaCandidate, analyze_url
 from .downloader import download_file
+from .hls import download_hls
 
 
 class _AnalyzeWorker(QThread):
@@ -36,9 +37,9 @@ class _DownloadWorker(QThread):
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, url: str, target: str):
+    def __init__(self, url: str, target: str, kind: str = "File video"):
         super().__init__()
-        self.url, self.target = url, target
+        self.url, self.target, self.kind = url, target, kind
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -46,7 +47,8 @@ class _DownloadWorker(QThread):
 
     def run(self):
         try:
-            path = download_file(
+            download = download_hls if self.kind == "HLS" else download_file
+            path = download(
                 self.url, self.target, self._progress, self.cancel_event
             )
             self.completed.emit(str(path))
@@ -137,10 +139,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Selezione", "Seleziona prima un contenuto.")
             return
         item = self.candidates[row]
-        if item.kind != "File video":
+        if item.kind == "DASH":
             QMessageBox.information(
                 self, "Formato non ancora supportato",
-                "Il riconoscimento HLS/DASH è disponibile; il download di questi flussi arriverà in una fase successiva."
+                "Il riconoscimento DASH è disponibile; il download DASH non è ancora supportato."
             )
             return
         suggested = Path(item.url.split("?", 1)[0]).name or "video.mp4"
@@ -150,7 +152,7 @@ class MainWindow(QMainWindow):
         self.download_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setValue(0)
-        self.downloader = _DownloadWorker(item.url, target)
+        self.downloader = _DownloadWorker(item.url, target, item.kind)
         self.downloader.progress.connect(self.progress.setValue)
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)
