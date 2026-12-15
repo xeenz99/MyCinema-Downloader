@@ -32,14 +32,21 @@ class _MediaHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        if tag in {"video", "source"} and values.get("src"):
-            self.urls.append(values["src"])
+        if tag in {"video", "source"}:
+            for attribute in ("src", "data-src", "data-video-src"):
+                value = values.get(attribute)
+                if value:
+                    self.urls.append(value)
         elif tag == "a" and values.get("href"):
             href = values["href"]
             if urlsplit(href).path.lower().endswith(
-                (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".m3u8", ".mpd")
+                (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", ".mpd")
             ):
                 self.urls.append(href)
+        elif tag == "meta":
+            key = (values.get("property") or values.get("name") or "").lower()
+            if key in {"og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream"} and values.get("content"):
+                self.urls.append(values["content"])
 
 
 def _opener():
