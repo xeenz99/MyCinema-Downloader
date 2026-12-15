@@ -70,6 +70,26 @@ def _effective_base(parent_url: str, element) -> str:
     return _safe_join(parent_url, base.text.strip())
 
 
+def _merge_segment_templates(elements):
+    """Merge inherited SegmentTemplate attributes from Period to Representation."""
+    merged_attributes = {}
+    timeline = None
+    found = False
+    for element in elements:
+        if element is None:
+            continue
+        found = True
+        merged_attributes.update(element.attrib)
+        child_timeline = _child(element, "SegmentTimeline")
+        if child_timeline is not None:
+            timeline = child_timeline
+    if not found:
+        return None
+    merged = ET.Element("SegmentTemplate", merged_attributes)
+    if timeline is not None:
+        merged.append(timeline)
+    return merged
+
 def _template_urls(template, representation, period_duration, base_url):
     attrs = template.attrib
     media = attrs.get("media")
@@ -167,9 +187,11 @@ def _parse_mpd(data: bytes, mpd_url: str) -> list[str]:
     representation = representations[0]
     representation_base = _effective_base(adaptation_base, representation)
 
-    template = _child(representation, "SegmentTemplate")
-    if template is None:
-        template = _child(adaptation, "SegmentTemplate")
+    template = _merge_segment_templates([
+        _child(period, "SegmentTemplate"),
+        _child(adaptation, "SegmentTemplate"),
+        _child(representation, "SegmentTemplate"),
+    ])
     if template is not None:
         return _template_urls(template, representation, period_duration, representation_base)
 
