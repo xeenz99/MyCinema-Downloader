@@ -43,7 +43,7 @@ class FakeOpener:
 def test_download_supports_destination_without_extension(tmp_path, monkeypatch):
     response = FakeResponse([b"abc", b"def", b""])
     monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
-    monkeypatch.setattr(downloader, "build_opener", lambda *args: FakeOpener(response))
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
 
     target = tmp_path / "my-video"
     result = downloader.download_file("https://media.example/video", target)
@@ -56,7 +56,7 @@ def test_download_supports_destination_without_extension(tmp_path, monkeypatch):
 def test_cancelled_download_removes_partial_file(tmp_path, monkeypatch):
     response = FakeResponse([b"abc", b"def", b""])
     monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
-    monkeypatch.setattr(downloader, "build_opener", lambda *args: FakeOpener(response))
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
     cancel = threading.Event()
     cancel.set()
     target = tmp_path / "cancelled.mp4"
@@ -71,7 +71,7 @@ def test_cancelled_download_removes_partial_file(tmp_path, monkeypatch):
 def test_download_reports_progress(tmp_path, monkeypatch):
     response = FakeResponse([b"abc", b"def", b""])
     monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
-    monkeypatch.setattr(downloader, "build_opener", lambda *args: FakeOpener(response))
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
     updates = []
     target = tmp_path / "progress.mp4"
 
