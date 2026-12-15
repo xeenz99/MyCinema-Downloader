@@ -14,6 +14,7 @@ from .security import validate_public_http_url
 MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 MAX_SEGMENTS = 5000
 MAX_SEGMENT_BYTES = 2 * 1024 * 1024 * 1024
+MAX_TOTAL_BYTES = 20 * 1024 * 1024 * 1024
 MAX_VARIANT_BANDWIDTH = 50_000_000
 MAX_VARIANT_PIXELS = 3840 * 2160
 
@@ -121,6 +122,10 @@ def _resolve_media_playlist(text: str, base_url: str) -> tuple[list[str], str]:
     if any(line.startswith(("#EXT-X-BYTERANGE", "#EXT-X-PART", "#EXT-X-PRELOAD-HINT"))
            for line in lines):
         raise UnsupportedHLSError("La playlist usa segmenti parziali o byte-range non supportati.")
+    if any(line.startswith(("#EXT-X-DEFINE", "#EXT-X-SKIP", "#EXT-X-RENDITION-REPORT",
+                            "#EXT-X-SERVER-CONTROL", "#EXT-X-SESSION-DATA"))
+           for line in lines):
+        raise UnsupportedHLSError("La playlist usa direttive HLS avanzate non supportate.")
     if "#EXT-X-ENDLIST" not in lines:
         raise UnsupportedHLSError("Sono supportate soltanto playlist HLS VOD finite, non live.")
     segments: list[str] = []
@@ -173,6 +178,8 @@ def download_hls(url: str, destination: str | Path, progress=None,
                         segment_size += len(chunk)
                         if segment_size > MAX_SEGMENT_BYTES:
                             raise UnsupportedHLSError("Un segmento supera il limite consentito.")
+                        if received + len(chunk) > MAX_TOTAL_BYTES:
+                            raise UnsupportedHLSError("Il download supera il limite totale consentito.")
                         output.write(chunk)
                         received += len(chunk)
                         if progress:
