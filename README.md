@@ -7,13 +7,15 @@ Il progetto è separato da MyCinema; l'integrazione con la Raccolta verrà affro
 ## Stato
 
 Prototipo iniziale. Questa base implementa:
-- validazione URL HTTP/HTTPS e protezioni SSRF di base;
+- validazione URL HTTP/HTTPS e protezioni SSRF con DNS pinning;
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici;
 - individuazione di riferimenti video espliciti in pagine HTML statiche;
 - interfaccia desktop essenziale;
-- download di file video diretti con avanzamento e annullamento;\n- download di playlist HLS VOD non cifrate;\n- download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.
+- download di file video diretti con avanzamento e annullamento;
+- download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;
+- download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.
 
-HLS supporta playlist VOD non cifrate con segmenti completi e file di inizializzazione; playlist master, live, cifrate e byte-range non sono supportate. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata, usando SegmentTemplate o SegmentList. Funzionalità più complesse vengono rifiutate in modo esplicito. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
+HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. Funzionalità più complesse vengono rifiutate in modo esplicito. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
 
 ## Requisiti
 
@@ -43,6 +45,6 @@ python -m pytest
 
 ## Sicurezza e uso consentito
 
-Gli URL sono input non attendibili. Sono rifiutati protocolli diversi da HTTP/HTTPS, localhost, indirizzi IP privati/link-local e redirect verso destinazioni non pubbliche. Queste protezioni riducono i rischi SSRF ma non sostituiscono un ambiente di rete isolato.
+Gli URL sono input non attendibili. Sono rifiutati protocolli diversi da HTTP/HTTPS, localhost, indirizzi IP privati/link-local e redirect verso destinazioni non pubbliche. Il client verifica e blocca gli indirizzi DNS non pubblici e disabilita i proxy automatici.
 
 Utilizzare esclusivamente contenuti che si è autorizzati a scaricare. Non sono previste funzioni per aggirare DRM, paywall, login o restrizioni di accesso.
