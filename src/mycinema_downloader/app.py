@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
         self.candidates: list[MediaCandidate] = []
         self.analyzer: _AnalyzeWorker | None = None
         self.downloader: _DownloadWorker | None = None
+        self._closing = False
 
         root = QWidget()
         layout = QVBoxLayout(root)
@@ -173,16 +174,26 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(False)
 
     def closeEvent(self, event):
-        for worker in (self.analyzer, self.downloader):
-            if worker and worker.isRunning():
-                if isinstance(worker, _DownloadWorker):
-                    worker.cancel()
-                worker.wait(3000)
-        event.accept()
+        active_workers = [
+            worker for worker in (self.analyzer, self.downloader)
+            if worker and worker.isRunning()
+        ]
+        if not active_workers:
+            event.accept()
+            return
 
+        event.ignore()
+        if self._closing:
+            return
+        self._closing = True
+        if self.downloader and self.downloader.isRunning():
+            self.downloader.cancel()
+        for worker in active_workers:
+            worker.finished.connect(self._close_when_workers_finish)
 
-def main() -> int:
-    app = QApplication(sys.argv)
-    window = MainWindow()
-    window.show()
-    return app.exec()
+    def _close_when_workers_finish(self):
+        if not any(
+            worker and worker.isRunning()
+            for worker in (self.analyzer, self.downloader)
+        ):
+            self.close()
