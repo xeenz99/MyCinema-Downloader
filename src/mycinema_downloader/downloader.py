@@ -20,8 +20,8 @@ def download_file(url: str, destination: str | Path, progress=None,
     """Download a direct public media file to a temporary file, then atomically rename."""
     safe_url = validate_public_http_url(url)
     target = Path(destination)
-    if target.suffix == "":
-        raise ValueError("Il file di destinazione deve avere un'estensione.")
+    if not target.name or target.name in {".", ".."}:
+        raise ValueError("Nome file di destinazione non valido.")
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".part")
     request = Request(safe_url, headers={"User-Agent": "MyCinemaDownloader/0.1"})
