@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
+import re
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
@@ -35,9 +36,13 @@ class _MediaHTMLParser(HTMLParser):
         super().__init__()
         self.urls: list[str] = []
         self.page_links: list[str] = []
+        self.script_blocks: list[str] = []
+        self._inside_script = False
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        if tag == "script":
+            self._inside_script = True
         if tag in {"video", "source"}:
             for attribute in ("src", "data-src", "data-video-src", "data-original"):
                 value = values.get(attribute)
@@ -54,6 +59,26 @@ class _MediaHTMLParser(HTMLParser):
             if key in {"og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream"} and values.get("content"):
                 self.urls.append(values["content"])
 
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._inside_script = False
+
+    def handle_data(self, data):
+        if self._inside_script:
+            self.script_blocks.append(data)
+
+
+def _embedded_media_urls(script_blocks: list[str]) -> list[str]:
+    """Extract explicit media URL strings without executing page scripts."""
+    results: list[str] = []
+    literal = re.compile(r"[\"']([^\"'\\s<>]+)[\"']")
+    for block in script_blocks:
+        normalized = block.replace(r"\/", "/").replace(r"\u002F", "/").replace(r"\u002f", "/")
+        for match in literal.finditer(normalized):
+            value = match.group(1).replace(r"\u0026", "&")
+            if urlsplit(value).path.lower().endswith(_MEDIA_EXTENSIONS):
+                results.append(value)
+    return results
 
 def _opener():
     return safe_opener(_SafeRedirect())
@@ -122,7 +147,7 @@ def analyze_url(
                 parser = _MediaHTMLParser()
                 parser.feed(body)
                 media = []
-                for item in parser.urls:
+                for item in parser.urls + _embedded_media_urls(parser.script_blocks):
                     absolute = urljoin(final_url, item)
                     try:
                         absolute = validate_public_http_url(absolute)
