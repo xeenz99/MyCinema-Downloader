@@ -15,7 +15,7 @@ Prototipo iniziale. Questa base implementa:
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;
 - download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.
 
-HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. Funzionalità più complesse vengono rifiutate in modo esplicito. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
+HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. La selezione HLS è automatica e non offre ancora un selettore manuale della qualità. Funzionalità più complesse vengono rifiutate in modo esplicito. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
 
 ## Requisiti
 
