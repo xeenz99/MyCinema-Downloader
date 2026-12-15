@@ -28,7 +28,7 @@ class _AnalyzeWorker(QThread):
 
     def run(self):
         try:
-            self.completed.emit(analyze_url(self.url))
+            self.completed.emit(analyze_url(self.url, max_pages=15, max_depth=2))
         except Exception as exc:
             self.failed.emit(str(exc))
 
