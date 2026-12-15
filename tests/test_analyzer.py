@@ -94,3 +94,54 @@ def test_analyzer_finds_lazy_video_sources_and_video_metadata(monkeypatch):
         "https://cdn.example/meta.mp4",
         "https://site.example/archive/movie.avi",
     ]
+
+
+def test_analyzer_crawls_bounded_same_origin_pages(monkeypatch):
+    pages = {
+        "https://site.example/": b'<a href="/catalog">catalog</a><a href="https://other.example/page">external</a>',
+        "https://site.example/catalog": b'<video src="/media/episode.mp4"></video><a href="/next">next</a>',
+        "https://site.example/next": b'<source src="/media/bonus.webm">',
+    }
+
+    class PageResponse(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+            self.headers = FakeHeaders({"Content-Length": "10"})
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            return pages[self.url]
+
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            return PageResponse(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+
+    candidates = analyzer.analyze_url("https://site.example/", max_pages=10, max_depth=2)
+
+    assert [item.url for item in candidates] == [
+        "https://site.example/media/episode.mp4",
+        "https://site.example/media/bonus.webm",
+    ]
+
+
+def test_analyzer_respects_page_limit(monkeypatch):
+    visited = []
+
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            visited.append(request.full_url)
+            return type("Response", (FakeResponse,), {
+                "read": lambda self, size=-1: b'<a href="/two">two</a><video src="/v.mp4"></video>'
+            })()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+
+    analyzer.analyze_url("https://site.example/one", max_pages=1, max_depth=2)
+
+    assert visited == ["https://site.example/one"]
