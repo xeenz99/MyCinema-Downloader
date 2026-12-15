@@ -106,3 +106,23 @@ def test_dash_cancellation_removes_partial_file(tmp_path, monkeypatch):
 
     assert not target.exists()
     assert not (tmp_path / "cancelled.mp4.part").exists()
+
+
+def test_dash_inherits_segment_template_attributes_from_period(monkeypatch):
+    mpd = b"""<MPD type="static" mediaPresentationDuration="PT4S">
+      <Period duration="PT4S">
+        <SegmentTemplate timescale="1" duration="4" initialization="init.mp4" media="parent-$Number$.m4s"/>
+        <AdaptationSet contentType="video" mimeType="video/mp4">
+          <SegmentTemplate media="child-$Number$.m4s"/>
+          <Representation id="v1" bandwidth="1000"/>
+        </AdaptationSet>
+      </Period>
+    </MPD>"""
+    monkeypatch.setattr(dash, "validate_public_http_url", lambda value: value)
+
+    urls = dash._parse_mpd(mpd, "https://cdn.example/manifest.mpd")
+
+    assert urls == [
+        "https://cdn.example/init.mp4",
+        "https://cdn.example/child-1.m4s",
+    ]
