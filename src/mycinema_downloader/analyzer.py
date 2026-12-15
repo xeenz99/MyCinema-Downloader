@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
+import re
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
@@ -14,6 +15,10 @@ _MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", "
 _PAGE_LIMIT = 15
 _DEPTH_LIMIT = 2
 _MAX_HTML_BYTES = 512_000
+_SCRIPT_MEDIA_RE = re.compile(
+    r'''(?P<url>(?:https?:)?(?:(?:\\/){2}|//|/)[^"'\\s<>]*\\.(?:mp4|m4v|webm|mov|mkv|avi|m3u8|mpd)(?:[?#][^"'\\s<>]*)?)''',
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -35,14 +40,30 @@ class _MediaHTMLParser(HTMLParser):
         super().__init__()
         self.urls: list[str] = []
         self.page_links: list[str] = []
+        self.script_chunks: list[str] = []
+        self._inside_script = False
+
+    def handle_data(self, data):
+        if self._inside_script and data:
+            self.script_chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script":
+            self._inside_script = False
 
     def handle_starttag(self, tag, attrs):
+        if tag.lower() == "script":
+            self._inside_script = True
         values = dict(attrs)
         if tag in {"video", "source"}:
-            for attribute in ("src", "data-src", "data-video-src", "data-original"):
+            for attribute in ("src", "data-src", "data-video-src", "data-original",
+                              "data-video", "data-url", "data-hls", "data-mp4",
+                              "data-file", "data-stream", "data-embed-url"):
                 value = values.get(attribute)
                 if value:
                     self.urls.append(value)
+        elif tag == "iframe" and values.get("src"):
+            self.page_links.append(values["src"])
         elif tag == "a" and values.get("href"):
             href = values["href"]
             if urlsplit(href).path.lower().endswith(_MEDIA_EXTENSIONS):
@@ -81,7 +102,8 @@ def analyze_url(
 ) -> list[MediaCandidate]:
     """Find explicit media references, optionally crawling a bounded same-origin set of pages.
 
-    Page scripts are not executed, external sites are not crawled, and every
+    Page scripts are never executed; explicit media URLs in inline player
+    configuration may be extracted. Crawling remains same-origin and every
     requested URL/redirect is validated before network access.
     """
     first_url = validate_public_http_url(url)
@@ -122,6 +144,12 @@ def analyze_url(
                 parser = _MediaHTMLParser()
                 parser.feed(body)
                 media = []
+                # Extract explicit media URLs from inline player data; never execute scripts.
+                for chunk in parser.script_chunks:
+                    normalized = chunk.replace(r"\\/", "/").replace(r"\\u002F", "/")
+                    parser.urls.extend(
+                        match.group("url") for match in _SCRIPT_MEDIA_RE.finditer(normalized)
+                    )
                 for item in parser.urls:
                     absolute = urljoin(final_url, item)
                     try:
