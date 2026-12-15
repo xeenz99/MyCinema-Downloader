@@ -71,7 +71,7 @@ class _MediaHTMLParser(HTMLParser):
 def _embedded_media_urls(script_blocks: list[str]) -> list[str]:
     """Extract explicit media URL strings without executing page scripts."""
     results: list[str] = []
-    literal = re.compile(r"[\"']([^\"'\\s<>]+)[\"']")
+    literal = re.compile(chr(34) + "([^" + chr(34) + "]+)" + chr(34))
     for block in script_blocks:
         normalized = block.replace(r"\/", "/").replace(r"\u002F", "/").replace(r"\u002f", "/")
         for match in literal.finditer(normalized):
