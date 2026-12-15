@@ -11,9 +11,9 @@ Prototipo iniziale. Questa base implementa:
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici;
 - individuazione di riferimenti video espliciti in pagine HTML statiche;
 - interfaccia desktop essenziale;
-- download di file video diretti con avanzamento e annullamento.
+- download di file video diretti con avanzamento e annullamento;\n- download di playlist HLS VOD non cifrate;\n- download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.
 
-HLS e DASH vengono riconosciuti, ma il download/assemblaggio dei segmenti sarà implementato in una fase successiva. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
+HLS supporta playlist VOD non cifrate con segmenti completi e file di inizializzazione; playlist master, live, cifrate e byte-range non sono supportate. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata, usando SegmentTemplate o SegmentList. Funzionalità più complesse vengono rifiutate in modo esplicito. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
 
 ## Requisiti
 
