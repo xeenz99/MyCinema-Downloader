@@ -4,7 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
+
+from .secure_http import safe_opener
 
 from .security import validate_public_http_url
 
@@ -41,7 +43,7 @@ class _MediaHTMLParser(HTMLParser):
 
 
 def _opener():
-    return build_opener(_SafeRedirect())
+    return safe_opener(_SafeRedirect())
 
 
 def analyze_url(url: str, timeout: int = 12) -> list[MediaCandidate]:
