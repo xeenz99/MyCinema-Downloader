@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from .analyzer import MediaCandidate, analyze_url
 from .downloader import download_file
+from .dash import download_dash
 from .hls import download_hls
 
 
@@ -47,7 +48,7 @@ class _DownloadWorker(QThread):
 
     def run(self):
         try:
-            download = download_hls if self.kind == "HLS" else download_file
+            download = {"HLS": download_hls, "DASH": download_dash}.get(self.kind, download_file)
             path = download(
                 self.url, self.target, self._progress, self.cancel_event
             )
@@ -139,12 +140,6 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Selezione", "Seleziona prima un contenuto.")
             return
         item = self.candidates[row]
-        if item.kind == "DASH":
-            QMessageBox.information(
-                self, "Formato non ancora supportato",
-                "Il riconoscimento DASH è disponibile; il download DASH non è ancora supportato."
-            )
-            return
         suggested = Path(item.url.split("?", 1)[0]).name or "video.mp4"
         target, _ = QFileDialog.getSaveFileName(self, "Salva video", suggested)
         if not target:
