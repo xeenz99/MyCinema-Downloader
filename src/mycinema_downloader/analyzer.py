@@ -55,13 +55,15 @@ class _MediaHTMLParser(HTMLParser):
         if tag.lower() == "script":
             self._inside_script = True
         values = dict(attrs)
-        if tag in {"video", "source"}:
-            for attribute in ("src", "data-src", "data-video-src", "data-original",
-                              "data-video", "data-url", "data-hls", "data-mp4",
-                              "data-file", "data-stream", "data-embed-url"):
-                value = values.get(attribute)
-                if value:
-                    self.urls.append(value)
+        data_attributes = ("data-src", "data-video-src", "data-original", "data-video",
+                           "data-url", "data-hls", "data-mp4", "data-file",
+                           "data-stream", "data-embed-url")
+        for attribute in data_attributes:
+            value = values.get(attribute)
+            if value:
+                self.urls.append(value)
+        if tag in {"video", "source"} and values.get("src"):
+            self.urls.append(values["src"])
         elif tag == "iframe" and values.get("src"):
             self.page_links.append(values["src"])
         elif tag == "a" and values.get("href"):
