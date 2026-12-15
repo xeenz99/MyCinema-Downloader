@@ -66,3 +66,31 @@ def test_analyzer_classifies_direct_hls_manifest(monkeypatch):
     assert len(candidates) == 1
     assert candidates[0].kind == "HLS"
     assert candidates[0].url == "https://media.example/live.m3u8"
+
+
+def test_analyzer_finds_lazy_video_sources_and_video_metadata(monkeypatch):
+    class LazyResponse(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b"<html><video data-src=\"/lazy/movie.mp4\"></video>"
+                b"<source data-video-src=\"https://cdn.example/hidden.webm\">"
+                b"<meta property=\"og:video:secure_url\" content=\"https://cdn.example/meta.mp4\">"
+                b"<meta name=\"description\" content=\"not a video\">"
+                b"<a href=\"/archive/movie.avi\">download</a></html>"
+            )
+
+    class LazyOpener:
+        def open(self, request, timeout=0):
+            return LazyResponse()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: LazyOpener())
+
+    candidates = analyzer.analyze_url("https://site.example/watch")
+
+    assert [item.url for item in candidates] == [
+        "https://site.example/lazy/movie.mp4",
+        "https://cdn.example/hidden.webm",
+        "https://cdn.example/meta.mp4",
+        "https://site.example/archive/movie.avi",
+    ]
