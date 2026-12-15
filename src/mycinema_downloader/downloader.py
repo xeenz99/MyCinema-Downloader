@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
+
+from .secure_http import safe_opener
 
 from .security import validate_public_http_url
 
@@ -25,7 +27,7 @@ def download_file(url: str, destination: str | Path, progress=None,
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".part")
     request = Request(safe_url, headers={"User-Agent": "MyCinemaDownloader/0.1"})
-    opener = build_opener(_SafeRedirect())
+    opener = safe_opener(_SafeRedirect())
     try:
         with opener.open(request, timeout=timeout) as response, temporary.open("wb") as output:
             validate_public_http_url(response.geturl())
