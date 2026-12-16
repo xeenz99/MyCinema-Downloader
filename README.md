@@ -10,6 +10,7 @@ Prototipo iniziale. Questa base implementa:
 - validazione URL HTTP/HTTPS e protezioni SSRF con DNS pinning;
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici;
 - individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript;
+- ricerca estesa opzionale negli script esterni HTTPS della pagina iniziale, limitata alla stessa origine e senza esecuzione JavaScript;
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;

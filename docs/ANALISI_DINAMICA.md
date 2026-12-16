@@ -37,3 +37,7 @@ Aggiunta una configurazione Windows Sandbox offline con cartella di build dedica
 ## Ricerca esplicita negli script esterni
 
 Il componente sperimentale `script_discovery.py` usa una sola sessione HTTPS controllata per leggere la pagina e fino a otto riferimenti script della stessa origine. Estrae fino a cinquanta URL video espliciti della stessa origine, senza eseguire JavaScript, seguire import dinamici, scaricare video o abilitare la navigazione. I riferimenti relativi sono interpretati rispetto alla pagina HTML: è una ricerca euristica, non un interprete JS. Errori secondari non eliminano i risultati già ottenuti. Non è ancora collegato all'interfaccia; il confine di rete del browser rimane da verificare.
+
+## Integrazione desktop sperimentale
+
+La casella Cerca anche negli script esterni è disattivata per impostazione iniziale. Se selezionata e l'analisi statica rileva script, il worker esamina anche gli script espliciti della pagina iniziale HTTPS. I risultati sono uniti senza duplicati; gli errori della ricerca aggiuntiva non cancellano quelli statici. Non è navigazione dinamica. I timeout dei socket non garantiscono una scadenza complessiva: la chiusura attende il worker, come per l'analisi statica.

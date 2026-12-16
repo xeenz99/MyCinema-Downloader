@@ -37,6 +37,7 @@ class AnalysisStats:
     script_pages: int = 0
     truncated_pages: int = 0
     page_limit_reached: bool = False
+    extended_summary: str = ""
 
 
 def analysis_error_message(exc: Exception) -> str:
