@@ -1,0 +1,3 @@
+# Coda download – Alpha 5
+
+Il modello in memoria `DownloadQueue` gestisce al massimo 100 elementi, in ordine FIFO, con un solo elemento attivo. Gli stati terminali sono completed, failed e cancelled. Una richiesta di annullamento non libera il worker prima del suo esito effettivo. Il modello non esegue download, non scrive file e non conserva URL o credenziali su disco. Le destinazioni duplicate attive/in attesa sono rifiutate; il motore di salvataggio mantiene comunque la pubblicazione esclusiva. La qualità HLS viene catturata al momento dell'inserimento. Prossimo passo: integrazione Qt, rimozione dalla coda, annullamento e collaudo del flusso reale dei worker. Nessuna persistenza o download parallelo in questa fase.
