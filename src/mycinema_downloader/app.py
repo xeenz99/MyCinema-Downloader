@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from pathlib import Path
 from http.client import HTTPException
 
 from PySide6.QtCore import QProcess, QThread, QTimer, Signal
@@ -19,6 +20,7 @@ from .dash import download_dash
 from .hls import download_hls
 from .script_discovery import discover_external_scripts
 from .filenames import suggested_filename
+from .download_queue import DownloadQueue, MAX_JOBS
 
 
 class _AnalyzeWorker(QThread):
@@ -60,6 +62,7 @@ class _DownloadWorker(QThread):
         self.max_height = max_height
         self.cancel_event = threading.Event()
         self._last_progress = None
+        self.outcome = ("failed", "Worker terminato senza esito.")
 
     def cancel(self):
         self.cancel_event.set()
@@ -71,8 +74,13 @@ class _DownloadWorker(QThread):
             path = download(
                 self.url, self.target, self._progress, self.cancel_event, **options
             )
+            self.outcome = ("completed", str(path))
             self.completed.emit(str(path))
+        except InterruptedError as exc:
+            self.outcome = ("cancelled" if self.cancel_event.is_set() else "failed", str(exc))
+            self.failed.emit(str(exc))
         except Exception as exc:
+            self.outcome = ("failed", str(exc))
             self.failed.emit(str(exc))
 
     def _progress(self, received: int, total: int | None):
@@ -86,10 +94,11 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MyCinema Downloader")
-        self.resize(900, 580)
+        self.resize(1000, 750)
         self.candidates: list[MediaCandidate] = []
         self.analyzer: _AnalyzeWorker | None = None
         self.downloader: _DownloadWorker | None = None
+        self.queue = DownloadQueue()
         self._closing = False
         self._browser_timed_out = False
         self.browser_process = QProcess(self)
@@ -136,8 +145,25 @@ class MainWindow(QMainWindow):
         controls.addWidget(QLabel("Qualità HLS:"))
         controls.addWidget(self.quality)
         controls.addWidget(self.download_button)
+        self.enqueue_button = QPushButton("Aggiungi alla coda")
+        self.enqueue_button.clicked.connect(self.enqueue_selected)
+        self.enqueue_button.setEnabled(False)
+        controls.addWidget(self.enqueue_button)
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
+
+        layout.addWidget(QLabel("Coda download (sequenziale)"))
+        self.queue_table = QTableWidget(0, 4)
+        self.queue_table.setHorizontalHeaderLabels(["File", "Stato", "Dati ricevuti", "Esito"])
+        self.queue_table.horizontalHeader().setStretchLastSection(True)
+        self.queue_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.queue_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.queue_table, 1)
+        self.remove_button = QPushButton("Rimuovi dalla coda")
+        self.remove_button.setEnabled(False)
+        self.remove_button.clicked.connect(self.remove_selected_job)
+        self.queue_table.itemSelectionChanged.connect(self._refresh_controls)
+        layout.addWidget(self.remove_button)
 
         self.browser_check = QPushButton("Verifica browser (sperimentale)")
         self.browser_check.clicked.connect(self.check_browser)
@@ -159,20 +185,59 @@ class MainWindow(QMainWindow):
 
     def _refresh_controls(self):
         # Qt selection changes during table construction can precede the buttons.
-        if not hasattr(self, "download_button"):
+        if not hasattr(self, "remove_button"):
             return
         analyzing = self.analyzer is not None and self.analyzer.isRunning()
-        downloading = self.downloader is not None and self.downloader.isRunning()
+        downloading = self.queue.active is not None
         idle = not (self._closing or analyzing or downloading)
+        row = self.table.currentRow()
+        selected = 0 <= row < len(self.candidates)
+        can_add = not (self._closing or analyzing) and selected and len(self.queue.jobs) < MAX_JOBS
         self.analyze_button.setEnabled(idle)
         self.extended_search.setEnabled(idle)
-        self.download_button.setEnabled(idle and 0 <= self.table.currentRow() < len(self.candidates))
-        self.cancel_button.setEnabled(downloading and not self._closing)
-        row = self.table.currentRow()
-        self.quality.setEnabled(idle and 0 <= row < len(self.candidates) and self.candidates[row].kind == "HLS")
+        self.download_button.setEnabled(idle and can_add)
+        self.enqueue_button.setEnabled(can_add)
+        self.cancel_button.setEnabled(downloading and self.queue.active.state == "running" and not self._closing)
+        self.quality.setEnabled(can_add and self.candidates[row].kind == "HLS")
+        job = self._selected_job()
+        self.remove_button.setEnabled(not self._closing and job is not None and job.state not in {"running", "cancelling"})
+
+    def _selected_job(self):
+        row = self.queue_table.currentRow()
+        jobs = self.queue.jobs
+        return jobs[row] if 0 <= row < len(jobs) else None
+
+    def _render_queue(self):
+        selected = self._selected_job()
+        jobs = self.queue.jobs
+        states = {"pending": "In attesa", "running": "In corso", "cancelling": "Annullamento",
+                  "completed": "Completato", "failed": "Errore", "cancelled": "Annullato"}
+        self.queue_table.blockSignals(True)
+        try:
+            self.queue_table.setRowCount(len(jobs))
+            for row, job in enumerate(jobs):
+                result = Path(job.result).name if job.state == "completed" else (
+                    "Download non completato" if job.state == "failed" else "")
+                values = (Path(job.target).name, states[job.state], f"{job.received / 1048576:.2f} MiB", result)
+                for col, value in enumerate(values):
+                    self.queue_table.setItem(row, col, QTableWidgetItem(value))
+                if selected is not None and job.id == selected.id:
+                    self.queue_table.selectRow(row)
+        finally:
+            self.queue_table.blockSignals(False)
+        self._refresh_controls()
+
+    def remove_selected_job(self):
+        job = self._selected_job()
+        if self._closing or job is None or job.state in {"running", "cancelling"}:
+            return
+        self.queue.remove(job.id)
+        self.queue_table.clearSelection()
+        self.queue_table.setCurrentCell(-1, -1)
+        self._render_queue()
 
     def analyze(self):
-        if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
+        if self._closing or (self.analyzer and self.analyzer.isRunning()) or self.queue.active is not None:
             return
         url = self.url.text().strip()
         if not url:
@@ -182,6 +247,7 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(0)
         self.analyze_button.setEnabled(False)
         self.download_button.setEnabled(False)
+        self.enqueue_button.setEnabled(False)
         self.status.setText("Analisi in corso…")
         self.extended_search.setEnabled(False)
         self.quality.setEnabled(False)
@@ -208,7 +274,11 @@ class MainWindow(QMainWindow):
         self.status.setText(f"Errore: {message}")
 
     def download_selected(self):
-        if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
+        if self.queue.active is None:
+            self.enqueue_selected()
+
+    def enqueue_selected(self):
+        if self._closing or (self.analyzer and self.analyzer.isRunning()):
             return
         row = self.table.currentRow()
         if row < 0 or row >= len(self.candidates):
@@ -217,30 +287,48 @@ class MainWindow(QMainWindow):
         item = self.candidates[row]
         suggested = suggested_filename(item)
         caption = "Salva video" if not suggested.endswith(".video") else "Salva video (estensione .video riconosciuta automaticamente se possibile)"
+        height = self.quality.currentData() if item.kind == "HLS" else None
         target, _ = QFileDialog.getSaveFileName(self, caption, suggested)
-        if not target:
+        if not target or self._closing:
             return
-        self.download_button.setEnabled(False)
-        self.analyze_button.setEnabled(False)
-        self.cancel_button.setEnabled(True)
+        try:
+            self.queue.add(item.url, target, item.kind, height)
+        except ValueError as exc:
+            QMessageBox.information(self, "Coda download", str(exc))
+            return
+        self._render_queue()
+        self._start_next_download()
+
+    def _start_next_download(self):
+        if self._closing or (self.downloader is not None and self.downloader.isRunning()):
+            return
+        job = self.queue.start_next()
+        if job is None:
+            self._refresh_controls()
+            return
         self.progress.setRange(0, 0)
         self.download_details.setText("In attesa dei dati…")
-        self.extended_search.setEnabled(False)
-        self.quality.setEnabled(False)
-        self.downloader = _DownloadWorker(item.url, target, item.kind, self.quality.currentData() if item.kind == "HLS" else None)
+        self.downloader = _DownloadWorker(job.url, job.target, job.kind, job.max_height)
         self.downloader.progress.connect(self.update_download_progress)
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)
         self.downloader.finished.connect(self.download_finished)
         self.status.setText("Download in corso…")
         self.downloader.start()
+        self._render_queue()
 
     def cancel_download(self):
-        if self.downloader and self.downloader.isRunning():
+        job = self.queue.active
+        if job is not None and self.downloader and self.queue.request_cancel(job.id):
             self.downloader.cancel()
             self.status.setText("Annullamento richiesto…")
+            self._render_queue()
 
     def update_download_progress(self, received: int, total: int | None):
+        job = self.queue.active
+        if job is not None:
+            self.queue.update_progress(job.id, received, total)
+            self._render_queue()
         mib = received / (1024 * 1024)
         if total is not None and total > 0:
             self.progress.setRange(0, 100)
@@ -264,7 +352,16 @@ class MainWindow(QMainWindow):
         self.download_details.setText("Download non completato.")
 
     def download_finished(self):
-        self._refresh_controls()
+        job = self.queue.active
+        worker = self.downloader
+        if job is not None and worker is not None:
+            state, result = worker.outcome
+            self.queue.finish(job.id, state, result)
+            if state == "cancelled":
+                self.status.setText("Download annullato.")
+        self._render_queue()
+        if not self._closing:
+            self._start_next_download()
 
     def check_browser(self):
         if self._closing or self.browser_process.state() != QProcess.ProcessState.NotRunning:
@@ -300,6 +397,12 @@ class MainWindow(QMainWindow):
         self.browser_check.setEnabled(not self._closing)
 
     def closeEvent(self, event):
+        was_closing = self._closing
+        self._closing = True
+        for job in self.queue.jobs:
+            if job.state == "pending":
+                self.queue.request_cancel(job.id)
+        self._render_queue()
         if self.browser_process.state() != QProcess.ProcessState.NotRunning:
             self.browser_timer.stop()
             self.browser_process.kill()
@@ -314,11 +417,10 @@ class MainWindow(QMainWindow):
             return
 
         event.ignore()
-        if self._closing:
+        if was_closing:
             return
-        self._closing = True
         if self.downloader and self.downloader.isRunning():
-            self.downloader.cancel()
+            self.cancel_download()
         for worker in active_workers:
             worker.finished.connect(self._close_when_workers_finish)
 

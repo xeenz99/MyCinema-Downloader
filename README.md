@@ -14,6 +14,7 @@ Prototipo iniziale. Questa base implementa:
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
+- coda sequenziale in memoria fino a 100 elementi, aggiunta dai risultati correnti, stato individuale, rimozione dei non attivi e annullamento del download attivo; nessuna persistenza o esecuzione parallela;
 - avanzamento in MiB anche quando la dimensione totale non è nota; il 100% compare soltanto dopo il salvataggio;
 - nomi suggeriti senza query o caratteri non validi per Windows. Per HLS/DASH o file di formato ignoto viene suggerita l’estensione neutra `.video`: prima della pubblicazione il programma tenta di riconoscere MP4, MOV, AVI, MPEG-TS, MKV e WebM dal prefisso del file. Per MKV/WebM viene letto il DocType EBML, non soltanto la firma iniziale. Se il formato non è identificato o il nome rilevato esiste già, conserva `.video`. Le estensioni esplicitamente scelte diverse da `.video` non cambiano. Il controllo è euristico, non verifica codec, contenuto o riproducibilità. Non viene effettuata conversione;
 - rifiuto di risposte HTTP parziali e documenti HTML/JSON/XML dichiarati come tali durante un download diretto (non è una verifica del codec o dell'integrità del contenitore);
