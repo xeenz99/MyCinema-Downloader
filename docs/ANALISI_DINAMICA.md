@@ -25,3 +25,7 @@ La fixture JavaScript è stata spostata nel modulo `mycinema_downloader.browser_
 ## Verifica rete multipiattaforma
 
 La prova locale controlla su Windows e Ubuntu tre richieste della fixture fissa (immagine, fetch e iframe). Il server loopback viene prima raggiunto da un client di controllo senza proxy, poi deve rimanere senza richieste durante l'esecuzione JavaScript. Il DOM deve confermare gli errori di immagine e fetch e la creazione dell'iframe di prova. Questa verifica riguarda esclusivamente la fixture e non dimostra l'isolamento a livello di sistema, DNS rebinding, WebRTC o altri canali. Non abilita pagine esterne.
+
+## Collaudo con confine di sistema operativo
+
+Aggiunta una configurazione Windows Sandbox offline con cartella di build dedicata in sola lettura, rete e reindirizzamenti disabilitati. Vedere `docs/COLLAUDO_SANDBOX.md`. La suite controlla il profilo XML; il collaudo reale dell'hypervisor richiede un PC compatibile e non è ancora eseguito. Nessuna navigazione esterna abilitata. Non abilitare la rete nel profilo offline.
