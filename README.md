@@ -11,7 +11,7 @@ Prototipo iniziale. Questa base implementa:
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici;
 - individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript;
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
-- interfaccia desktop essenziale, con avviso se alcune pagine secondarie non sono analizzabili e conservazione dei risultati validi;
+- interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
 - salvataggio tramite file temporanei esclusivi, senza sovrascrivere file esistenti; i download diretti incompleti non vengono pubblicati;
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;

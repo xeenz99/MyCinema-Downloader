@@ -287,3 +287,59 @@ def test_initial_page_failure_is_not_hidden(monkeypatch):
     with pytest.raises(URLError):
         analyzer.analyze_url("https://site.example/", max_pages=3)
 
+def test_analysis_reports_dynamic_page_without_claiming_support(monkeypatch):
+    class Response(FakeResponse):
+        def read(self, size=-1):
+            return b'<script src="/app.js"></script><div id="player"></div>'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            assert request.get_header("Range") is None
+            return Response()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    candidates = analyzer.analyze_url("https://site.example/watch", stats=stats)
+    assert candidates == []
+    assert (stats.attempted, stats.inspected, stats.script_pages) == (1, 1, 1)
+    assert "non esegue script" in analyzer.analysis_summary(candidates, stats)
+
+
+def test_analysis_limits_and_deduplicates_pending_pages(monkeypatch):
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            if self.url.endswith("/watch"):
+                return b'<a href="/one">1</a><a href="/one#again">1</a><a href="/two">2</a><a href="/three">3</a>'
+            return b'<video src="/licensed.mp4"></video>'
+
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    result = analyzer.analyze_url("https://site.example/watch", max_pages=3, stats=stats)
+    assert calls == ["https://site.example/watch", "https://site.example/one", "https://site.example/two"]
+    assert stats.page_limit_reached
+    assert (stats.attempted, stats.inspected) == (3, 3)
+    assert len(result) == 1
+
+
+def test_error_message_does_not_expose_sensitive_query():
+    from urllib.error import HTTPError
+    error = HTTPError("https://site.example/?secret=abc", 403, "Forbidden", {}, None)
+    message = analyzer.analysis_error_message(error)
+    assert "403" in message
+    assert "secret" not in message
+    assert "abc" not in message
