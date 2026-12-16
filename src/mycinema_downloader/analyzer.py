@@ -8,7 +8,7 @@ from http.client import HTTPException
 import re
 from typing import Callable
 from urllib.parse import urldefrag, urljoin, urlsplit
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request
 
 from .secure_http import safe_opener
@@ -29,6 +29,50 @@ class MediaCandidate:
     size: int | None = None
 
 
+@dataclass
+class AnalysisStats:
+    attempted: int = 0
+    inspected: int = 0
+    failed: int = 0
+    script_pages: int = 0
+    truncated_pages: int = 0
+    page_limit_reached: bool = False
+
+
+def analysis_error_message(exc: Exception) -> str:
+    """Summarize failures without exposing URL query strings or credentials."""
+    if isinstance(exc, HTTPError):
+        if exc.code in (401, 403, 429):
+            return f"HTTP {exc.code}: accesso non disponibile o limitato dal sito."
+        return f"HTTP {exc.code}: risposta di errore del sito."
+    if isinstance(exc, (TimeoutError,)):
+        return "Tempo di risposta del sito esaurito."
+    if isinstance(exc, URLError):
+        if isinstance(exc.reason, TimeoutError):
+            return "Tempo di risposta del sito esaurito."
+        return "Connessione al sito non riuscita (rete, DNS o certificato)."
+    if isinstance(exc, ValueError):
+        return "URL non valida o destinazione non consentita."
+    return "Analisi non riuscita. Controlla la connessione e riprova."
+
+
+def analysis_summary(candidates: list[MediaCandidate], stats: AnalysisStats) -> str:
+    if candidates:
+        message = f"Trovati {len(candidates)} riferimenti multimediali."
+    else:
+        message = "Nessun riferimento video esplicito individuato."
+        if stats.script_pages:
+            message += " Il sito contiene JavaScript: il motore statico non esegue script."
+    message += f" Pagine analizzate: {stats.inspected}/{stats.attempted}."
+    if stats.failed:
+        message += f" Pagine non analizzate: {stats.failed}."
+    if stats.truncated_pages:
+        message += f" Pagine parziali: {stats.truncated_pages}."
+    if stats.page_limit_reached:
+        message += " Raggiunto il limite di ricerca."
+    return message
+
+
 class _SafeRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_public_http_url(newurl)
@@ -42,6 +86,7 @@ class _MediaHTMLParser(HTMLParser):
         self.page_links: list[str] = []
         self.script_chunks: list[str] = []
         self._inside_script = False
+        self.has_script = False
 
     def handle_data(self, data):
         if self._inside_script and data:
@@ -54,6 +99,7 @@ class _MediaHTMLParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag.lower() == "script":
             self._inside_script = True
+            self.has_script = True
         values = dict(attrs)
         data_attributes = ("data-src", "data-video-src", "data-original", "data-video",
                            "data-url", "data-hls", "data-mp4", "data-file",
@@ -126,6 +172,7 @@ def analyze_url(
     max_pages: int = 1,
     max_depth: int = _DEPTH_LIMIT,
     on_warning: Callable[[str], None] | None = None,
+    stats: AnalysisStats | None = None,
 ) -> list[MediaCandidate]:
     """Find explicit media references, optionally crawling a bounded same-origin set of pages.
 
@@ -135,10 +182,12 @@ def analyze_url(
     a secondary page preserves other results and optionally reports a warning.
     The initial URL still raises an error if it cannot be inspected.
     """
+    stats = stats if stats is not None else AnalysisStats()
     first_url = urldefrag(validate_public_http_url(url))[0]
     page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
     depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
     pending = deque([(first_url, 0)])
+    queued = {first_url}
     visited: set[str] = set()
     seen_media: set[str] = set()
     found: list[MediaCandidate] = []
@@ -150,11 +199,12 @@ def analyze_url(
         if page_url in visited:
             continue
         visited.add(page_url)
+        stats.attempted += 1
         try:
             safe_url = validate_public_http_url(page_url)
             request = Request(
                 safe_url,
-                headers={"User-Agent": "MyCinemaDownloader/0.1", "Range": "bytes=0-4095"},
+                headers={"User-Agent": "MyCinemaDownloader/0.1"},
             )
             with opener.open(request, timeout=timeout) as response:
                 final_url = validate_public_http_url(response.geturl())
@@ -162,7 +212,7 @@ def analyze_url(
                 length_header = response.headers.get("Content-Length")
                 size = int(length_header) if length_header and length_header.isdigit() else None
                 path = urlsplit(final_url).path.lower()
-    
+
                 if path.endswith(".m3u8") or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
                     media = [MediaCandidate(final_url, "HLS", content_type, size)]
                 elif path.endswith(".mpd") or content_type == "application/dash+xml":
@@ -170,9 +220,13 @@ def analyze_url(
                 elif path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
                     media = [MediaCandidate(final_url, "File video", content_type, size)]
                 elif content_type in {"text/html", "application/xhtml+xml"}:
-                    body = response.read(_MAX_HTML_BYTES).decode("utf-8", errors="replace")
+                    body = response.read(_MAX_HTML_BYTES + 1)
+                    if len(body) > _MAX_HTML_BYTES:
+                        stats.truncated_pages += 1
                     parser = _MediaHTMLParser()
-                    parser.feed(body)
+                    parser.feed(body[:_MAX_HTML_BYTES].decode("utf-8", errors="replace"))
+                    if parser.has_script:
+                        stats.script_pages += 1
                     media = []
                     for item in parser.urls + _embedded_media_urls(parser.script_chunks):
                         try:
@@ -184,21 +238,28 @@ def analyze_url(
                         for link in parser.page_links:
                             try:
                                 absolute = urldefrag(urljoin(final_url, link))[0]
-                                if absolute in visited or not _same_origin(first_url, absolute):
+                                if absolute in queued or not _same_origin(first_url, absolute):
                                     continue
                                 absolute = validate_public_http_url(absolute)
                             except ValueError:
                                 continue
-                            if absolute not in visited:
-                                pending.append((absolute, depth + 1))
+                            if absolute in queued:
+                                continue
+                            if len(queued) >= page_budget:
+                                stats.page_limit_reached = True
+                                break
+                            queued.add(absolute)
+                            pending.append((absolute, depth + 1))
                 else:
                     media = []
-    
+
+                stats.inspected += 1
                 for item in media:
                     if item.url not in seen_media:
                         seen_media.add(item.url)
                         found.append(item)
         except (URLError, OSError, HTTPException, ValueError):
+            stats.failed += 1
             if depth == 0:
                 raise
             if on_warning is not None:
