@@ -15,10 +15,7 @@ _MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", "
 _PAGE_LIMIT = 15
 _DEPTH_LIMIT = 2
 _MAX_HTML_BYTES = 512_000
-_SCRIPT_MEDIA_RE = re.compile(
-    r'''(?P<url>(?:https?:)?(?:(?:\/){2}|//|/)[^"'\s<>]*\.(?:mp4|m4v|webm|mov|mkv|avi|m3u8|mpd)(?:[?#][^"'\s<>]*)?)''',
-    re.IGNORECASE,
-)
+_SCRIPT_LITERAL_RE = re.compile(r"""(?P<quote>["'])(?P<url>[^"'<>\s]+)(?P=quote)""")
 
 
 @dataclass(frozen=True)
@@ -60,7 +57,7 @@ class _MediaHTMLParser(HTMLParser):
                            "data-stream", "data-embed-url")
         for attribute in data_attributes:
             value = values.get(attribute)
-            if value:
+            if value and (tag in {"video", "source"} or _has_media_extension(value)):
                 self.urls.append(value)
         if tag in {"video", "source"} and values.get("src"):
             self.urls.append(values["src"])
@@ -68,7 +65,7 @@ class _MediaHTMLParser(HTMLParser):
             self.page_links.append(values["src"])
         elif tag == "a" and values.get("href"):
             href = values["href"]
-            if urlsplit(href).path.lower().endswith(_MEDIA_EXTENSIONS):
+            if _has_media_extension(href):
                 self.urls.append(href)
             else:
                 self.page_links.append(href)
@@ -76,6 +73,27 @@ class _MediaHTMLParser(HTMLParser):
             key = (values.get("property") or values.get("name") or "").lower()
             if key in {"og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream"} and values.get("content"):
                 self.urls.append(values["content"])
+
+
+def _has_media_extension(value: str) -> bool:
+    try:
+        return urlsplit(value).path.lower().endswith(_MEDIA_EXTENSIONS)
+    except ValueError:
+        return False
+
+
+def _embedded_media_urls(chunks: list[str]) -> list[str]:
+    """Read explicit quoted media references; never execute page scripts."""
+    found = []
+    for chunk in chunks:
+        normalized = (chunk.replace(r"\/", "/")
+                      .replace(r"\u002F", "/").replace(r"\u002f", "/")
+                      .replace(r"\u0026", "&"))
+        for match in _SCRIPT_LITERAL_RE.finditer(normalized):
+            value = match.group("url")
+            if _has_media_extension(value):
+                found.append(value)
+    return found
 
 
 def _opener():
@@ -93,7 +111,10 @@ def _kind_for_url(url: str) -> str:
 
 def _same_origin(left: str, right: str) -> bool:
     a, b = urlsplit(left), urlsplit(right)
-    return (a.scheme.lower(), a.hostname, a.port) == (b.scheme.lower(), b.hostname, b.port)
+    def origin(parts):
+        scheme = parts.scheme.lower()
+        return (scheme, parts.hostname, parts.port or (443 if scheme == "https" else 80))
+    return origin(a) == origin(b)
 
 
 def analyze_url(
@@ -146,25 +167,18 @@ def analyze_url(
                 parser = _MediaHTMLParser()
                 parser.feed(body)
                 media = []
-                # Extract explicit media URLs from inline player data; never execute scripts.
-                for chunk in parser.script_chunks:
-                    normalized = chunk.replace(r"\/", "/").replace(r"\u002F", "/")
-                    parser.urls.extend(
-                        match.group("url") for match in _SCRIPT_MEDIA_RE.finditer(normalized)
-                    )
-                for item in parser.urls:
-                    absolute = urljoin(final_url, item)
+                for item in parser.urls + _embedded_media_urls(parser.script_chunks):
                     try:
-                        absolute = validate_public_http_url(absolute)
+                        absolute = validate_public_http_url(urljoin(final_url, item))
                     except ValueError:
                         continue
                     media.append(MediaCandidate(absolute, _kind_for_url(absolute)))
                 if depth < depth_budget and _same_origin(first_url, final_url):
                     for link in parser.page_links:
-                        absolute = urldefrag(urljoin(final_url, link))[0]
-                        if absolute in visited or not _same_origin(first_url, absolute):
-                            continue
                         try:
+                            absolute = urldefrag(urljoin(final_url, link))[0]
+                            if absolute in visited or not _same_origin(first_url, absolute):
+                                continue
                             absolute = validate_public_http_url(absolute)
                         except ValueError:
                             continue
