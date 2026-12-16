@@ -1,11 +1,11 @@
 """Cancellable downloader for direct media files (not HLS/DASH yet)."""
 from __future__ import annotations
 
-import os
 import threading
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler, Request
 
+from .file_output import atomic_download
 from .secure_http import safe_opener
 
 from .security import validate_public_http_url
@@ -22,14 +22,10 @@ def download_file(url: str, destination: str | Path, progress=None,
     """Download a direct public media file to a temporary file, then atomically rename."""
     safe_url = validate_public_http_url(url)
     target = Path(destination)
-    if not target.name or target.name in {".", ".."}:
-        raise ValueError("Nome file di destinazione non valido.")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".part")
     request = Request(safe_url, headers={"User-Agent": "MyCinemaDownloader/0.1"})
     opener = safe_opener(_SafeRedirect())
-    try:
-        with opener.open(request, timeout=timeout) as response, temporary.open("wb") as output:
+    with atomic_download(target, cancel_event) as output:
+        with opener.open(request, timeout=timeout) as response:
             validate_public_http_url(response.geturl())
             total_header = response.headers.get("Content-Length")
             total = int(total_header) if total_header and total_header.isdigit() else None
@@ -44,13 +40,6 @@ def download_file(url: str, destination: str | Path, progress=None,
                 received += len(chunk)
                 if progress:
                     progress(received, total)
-            output.flush()
-            os.fsync(output.fileno())
-        temporary.replace(target)
-        return target
-    except Exception:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            if received == 0 or (total is not None and received != total):
+                raise ValueError("Download incompleto: dimensione ricevuta non valida.")
+    return target
