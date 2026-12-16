@@ -20,8 +20,10 @@ _MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".ts", ".m
 _HLS_TYPES = {"application/vnd.apple.mpegurl", "application/x-mpegurl",
               "audio/mpegurl", "audio/x-mpegurl"}
 _GENERIC_BINARY = {"application/octet-stream", "binary/octet-stream"}
-_PAGE_LIMIT = 15
-_DEPTH_LIMIT = 2
+DEFAULT_SEARCH_PAGES = 15
+DEFAULT_SEARCH_DEPTH = 2
+MAX_SEARCH_PAGES = 100
+MAX_SEARCH_DEPTH = 5
 _MAX_HTML_BYTES = 512_000
 _SCRIPT_LITERAL_RE = re.compile(r"""(?P<quote>["'])(?P<url>[^"'<>\s]+)(?P=quote)""")
 
@@ -257,7 +259,7 @@ def analyze_url(
     url: str,
     timeout: int = 12,
     max_pages: int = 1,
-    max_depth: int = _DEPTH_LIMIT,
+    max_depth: int = DEFAULT_SEARCH_DEPTH,
     on_warning: Callable[[str], None] | None = None,
     stats: AnalysisStats | None = None,
     cancel_event: Event | None = None,
@@ -278,8 +280,8 @@ def analyze_url(
     stats = stats if stats is not None else AnalysisStats()
     check_cancelled(cancel_event)
     first_url = urldefrag(validate_public_http_url(url))[0]
-    page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
-    depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
+    page_budget = max(1, min(int(max_pages), MAX_SEARCH_PAGES))
+    depth_budget = max(0, min(int(max_depth), MAX_SEARCH_DEPTH))
     pending = deque([(first_url, 0, False)])
     queued = {first_url}
     visited: set[str] = set()

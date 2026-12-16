@@ -11,10 +11,11 @@ from PySide6.QtCore import QProcess, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget, QSpinBox,
 )
 
 from .analyzer import AnalysisStats, MediaCandidate, analysis_error_message, analysis_summary, analyze_url, check_cancelled
+from .analyzer import DEFAULT_SEARCH_PAGES, DEFAULT_SEARCH_DEPTH, MAX_SEARCH_PAGES, MAX_SEARCH_DEPTH
 from .downloader import download_file
 from .dash import download_dash
 from .hls import download_hls
@@ -28,11 +29,14 @@ class _AnalyzeWorker(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, url: str, extended: bool = False, external_embeds: bool = False):
+    def __init__(self, url: str, extended: bool = False, external_embeds: bool = False,
+                 max_pages: int = DEFAULT_SEARCH_PAGES, max_depth: int = DEFAULT_SEARCH_DEPTH):
         super().__init__()
         self.url = url
         self.extended = extended
         self.external_embeds = external_embeds
+        self.max_pages = max_pages
+        self.max_depth = max_depth
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -41,7 +45,7 @@ class _AnalyzeWorker(QThread):
     def run(self):
         try:
             stats = AnalysisStats()
-            candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats,
+            candidates = analyze_url(self.url, max_pages=self.max_pages, max_depth=self.max_depth, stats=stats,
                                      cancel_event=self.cancel_event, external_embeds=self.external_embeds)
             check_cancelled(self.cancel_event)
             if self.extended and stats.script_pages:
@@ -145,6 +149,22 @@ class MainWindow(QMainWindow):
         self.external_players.setToolTip("Legge gli iframe pubblici esplicitamente incorporati, entro i limiti di ricerca. Non esegue JavaScript e non segue link esterni generici.")
         layout.addWidget(self.external_players)
 
+        search_limits = QHBoxLayout()
+        self.search_pages = QSpinBox()
+        self.search_pages.setRange(1, MAX_SEARCH_PAGES)
+        self.search_pages.setValue(DEFAULT_SEARCH_PAGES)
+        self.search_pages.setToolTip("Numero massimo di pagine e player analizzati nella stessa ricerca.")
+        self.search_depth = QSpinBox()
+        self.search_depth.setRange(0, MAX_SEARCH_DEPTH)
+        self.search_depth.setValue(DEFAULT_SEARCH_DEPTH)
+        self.search_depth.setToolTip("Profondità dei collegamenti: 0 analizza solo la pagina iniziale.")
+        search_limits.addWidget(QLabel("Pagine massime:"))
+        search_limits.addWidget(self.search_pages)
+        search_limits.addWidget(QLabel("Profondità:"))
+        search_limits.addWidget(self.search_depth)
+        search_limits.addStretch(1)
+        layout.addLayout(search_limits)
+
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Tipo", "Indirizzo", "Dimensione"])
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -236,6 +256,8 @@ class MainWindow(QMainWindow):
         self.analyze_button.setEnabled(idle)
         self.extended_search.setEnabled(idle)
         self.external_players.setEnabled(idle)
+        self.search_pages.setEnabled(idle)
+        self.search_depth.setEnabled(idle)
         self.download_button.setEnabled(idle and can_add)
         self.enqueue_button.setEnabled(can_add)
         can_cancel_analysis = analyzing and not self.analyzer.cancel_event.is_set()
@@ -298,7 +320,8 @@ class MainWindow(QMainWindow):
         self.status.setText("Analisi in corso…")
         self.extended_search.setEnabled(False)
         self.quality.setEnabled(False)
-        self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked(), self.external_players.isChecked())
+        self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked(), self.external_players.isChecked(),
+                                       self.search_pages.value(), self.search_depth.value())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
         self.analyzer.cancelled.connect(self.analysis_cancelled)

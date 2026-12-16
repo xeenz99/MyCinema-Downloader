@@ -530,3 +530,59 @@ def test_external_iframe_shares_budget_and_rejects_private_destination(monkeypat
     assert [item.url for item in results] == ["https://player.example/licensed.mp4"]
     assert stats.external_embeds == 1
     assert stats.page_limit_reached
+
+
+@pytest.mark.parametrize("max_pages,max_depth,count", [(30, 2, 30), (1000, 5, 100), (30, 0, 1)])
+def test_configurable_page_budget(monkeypatch, max_pages, max_depth, count):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            if self.url.endswith("/watch"):
+                return "".join(f'<a href="/page{i}">Page</a>' for i in range(120)).encode()
+            return b'<video src="/sample.mp4"></video>'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    analyzer.analyze_url("https://site.example/watch", max_pages=max_pages, max_depth=max_depth, stats=stats)
+    assert len(calls) == count
+    assert stats.inspected == count
+    assert stats.page_limit_reached == (max_depth > 0)
+
+
+@pytest.mark.parametrize("depth,count", [(2, 3), (4, 5), (99, 6)])
+def test_configurable_depth_budget(monkeypatch, depth, count):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            number = int(self.url.rsplit("/", 1)[1])
+            return f'<a href="/{number+1}">Next</a>'.encode()
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    analyzer.analyze_url("https://site.example/0", max_pages=20, max_depth=depth)
+    assert len(calls) == count
