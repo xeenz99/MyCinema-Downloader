@@ -94,3 +94,147 @@ def test_analyzer_finds_lazy_video_sources_and_video_metadata(monkeypatch):
         "https://cdn.example/meta.mp4",
         "https://site.example/archive/movie.avi",
     ]
+
+
+def test_analyzer_crawls_bounded_same_origin_pages(monkeypatch):
+    pages = {
+        "https://site.example/": b'<a href="/catalog">catalog</a><a href="https://other.example/page">external</a>',
+        "https://site.example/catalog": b'<video src="/media/episode.mp4"></video><a href="/next">next</a>',
+        "https://site.example/next": b'<source src="/media/bonus.webm">',
+    }
+
+    class PageResponse(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+            self.headers = FakeHeaders({"Content-Length": "10"})
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            return pages[self.url]
+
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            return PageResponse(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+
+    candidates = analyzer.analyze_url("https://site.example/", max_pages=10, max_depth=2)
+
+    assert [item.url for item in candidates] == [
+        "https://site.example/media/episode.mp4",
+        "https://site.example/media/bonus.webm",
+    ]
+
+
+def test_analyzer_respects_page_limit(monkeypatch):
+    visited = []
+
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            visited.append(request.full_url)
+            return type("Response", (FakeResponse,), {
+                "read": lambda self, size=-1: b'<a href="/two">two</a><video src="/v.mp4"></video>'
+            })()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+
+    analyzer.analyze_url("https://site.example/one", max_pages=1, max_depth=2)
+
+    assert visited == ["https://site.example/one"]
+
+def test_analyzer_extracts_explicit_media_urls_from_inline_script(monkeypatch):
+    class ScriptResponse(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b'<script>window.player = {"file": "https:\\/\\/cdn.example\\/video.mp4?token=abc", '
+                b'"fallback": "/media/backup.webm"};</script>'
+            )
+
+    class ScriptOpener:
+        def open(self, request, timeout=0):
+            return ScriptResponse()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: ScriptOpener())
+    candidates = analyzer.analyze_url("https://site.example/watch")
+    assert [item.url for item in candidates] == [
+        "https://cdn.example/video.mp4?token=abc",
+        "https://site.example/media/backup.webm",
+    ]
+
+
+def test_analyzer_extracts_iframe_and_data_video_attributes(monkeypatch):
+    pages = {
+        "https://site.example/watch": b'<iframe src="/embed/player"></iframe><div data-hls="/streams/live.m3u8"></div>',
+        "https://site.example/embed/player": b'<video src="/media/embedded.mp4"></video>',
+    }
+    class PageResponse(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+            self.headers = FakeHeaders({"Content-Length": "10"})
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            return pages[self.url]
+    class PagesOpener:
+        def open(self, request, timeout=0):
+            return PageResponse(request.full_url)
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: PagesOpener())
+    candidates = analyzer.analyze_url("https://site.example/watch", max_pages=5)
+    assert [item.url for item in candidates] == [
+        "https://site.example/streams/live.m3u8",
+        "https://site.example/media/embedded.mp4",
+    ]
+
+
+def test_analyzer_extracts_explicit_video_urls_from_inline_scripts_without_execution(monkeypatch):
+    class ScriptResponse(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b'<html><script type="application/json">'
+                b'{"sources":[{"file":"https:\\/\\/cdn.example\\/movie.mp4?token=abc"},'
+                b'{"file":"/media/episode.webm"}]}'
+                b'</script><script>const poster = "/img/poster.jpg";</script></html>'
+            )
+
+    class ScriptOpener:
+        def open(self, request, timeout=0):
+            return ScriptResponse()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: ScriptOpener())
+
+    candidates = analyzer.analyze_url("https://site.example/watch")
+
+    assert [item.url for item in candidates] == [
+        "https://cdn.example/movie.mp4?token=abc",
+        "https://site.example/media/episode.webm",
+    ]
+
+
+def test_static_media_ignores_non_video_attributes_and_handles_relative_json(monkeypatch):
+    class Response(FakeResponse):
+        def read(self, size=-1):
+            return (
+                b'<img data-src="/poster.jpg"><div data-url="/details"></div>'
+                b'<a href="http://[broken">bad</a>'
+                b'<script type="application/json">{"file":"media\\u002fclip.mp4?a=1\\u0026b=2"}</script>'
+                b"<script>const source = '/extra.webm';</script>"
+                b'<video src="/extra.webm"></video>'
+            )
+
+    class Opener:
+        def open(self, request, timeout=0):
+            return Response()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    assert [item.url for item in analyzer.analyze_url("https://site.example/watch")] == [
+        "https://site.example/extra.webm",
+        "https://site.example/media/clip.mp4?a=1&b=2",
+    ]

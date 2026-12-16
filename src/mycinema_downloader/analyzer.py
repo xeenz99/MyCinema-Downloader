@@ -1,14 +1,21 @@
-"""Discovery of explicit media URLs in public pages and manifests."""
+"""Bounded discovery of public media links in a site and its pages."""
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+import re
+from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .secure_http import safe_opener
-
 from .security import validate_public_http_url
+
+_MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", ".mpd")
+_PAGE_LIMIT = 15
+_DEPTH_LIMIT = 2
+_MAX_HTML_BYTES = 512_000
+_SCRIPT_LITERAL_RE = re.compile(r"""(?P<quote>["'])(?P<url>[^"'<>\s]+)(?P=quote)""")
 
 
 @dataclass(frozen=True)
@@ -29,65 +36,160 @@ class _MediaHTMLParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.urls: list[str] = []
+        self.page_links: list[str] = []
+        self.script_chunks: list[str] = []
+        self._inside_script = False
+
+    def handle_data(self, data):
+        if self._inside_script and data:
+            self.script_chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script":
+            self._inside_script = False
 
     def handle_starttag(self, tag, attrs):
+        if tag.lower() == "script":
+            self._inside_script = True
         values = dict(attrs)
-        if tag in {"video", "source"}:
-            for attribute in ("src", "data-src", "data-video-src"):
-                value = values.get(attribute)
-                if value:
-                    self.urls.append(value)
+        data_attributes = ("data-src", "data-video-src", "data-original", "data-video",
+                           "data-url", "data-hls", "data-mp4", "data-file",
+                           "data-stream", "data-embed-url")
+        for attribute in data_attributes:
+            value = values.get(attribute)
+            if value and (tag in {"video", "source"} or _has_media_extension(value)):
+                self.urls.append(value)
+        if tag in {"video", "source"} and values.get("src"):
+            self.urls.append(values["src"])
+        elif tag == "iframe" and values.get("src"):
+            self.page_links.append(values["src"])
         elif tag == "a" and values.get("href"):
             href = values["href"]
-            if urlsplit(href).path.lower().endswith(
-                (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", ".mpd")
-            ):
+            if _has_media_extension(href):
                 self.urls.append(href)
+            else:
+                self.page_links.append(href)
         elif tag == "meta":
             key = (values.get("property") or values.get("name") or "").lower()
             if key in {"og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream"} and values.get("content"):
                 self.urls.append(values["content"])
 
 
+def _has_media_extension(value: str) -> bool:
+    try:
+        return urlsplit(value).path.lower().endswith(_MEDIA_EXTENSIONS)
+    except ValueError:
+        return False
+
+
+def _embedded_media_urls(chunks: list[str]) -> list[str]:
+    """Read explicit quoted media references; never execute page scripts."""
+    found = []
+    for chunk in chunks:
+        normalized = (chunk.replace(r"\/", "/")
+                      .replace(r"\u002F", "/").replace(r"\u002f", "/")
+                      .replace(r"\u0026", "&"))
+        for match in _SCRIPT_LITERAL_RE.finditer(normalized):
+            value = match.group("url")
+            if _has_media_extension(value):
+                found.append(value)
+    return found
+
+
 def _opener():
     return safe_opener(_SafeRedirect())
 
 
-def analyze_url(url: str, timeout: int = 12) -> list[MediaCandidate]:
-    """Inspect one public URL; never executes page scripts or logs into sites."""
-    safe_url = validate_public_http_url(url)
-    request = Request(safe_url, headers={"User-Agent": "MyCinemaDownloader/0.1", "Range": "bytes=0-4095"})
-    with _opener().open(request, timeout=timeout) as response:
-        final_url = validate_public_http_url(response.geturl())
-        content_type = response.headers.get_content_type().lower()
-        length_header = response.headers.get("Content-Length")
-        size = int(length_header) if length_header and length_header.isdigit() else None
-        path = urlsplit(final_url).path.lower()
+def _kind_for_url(url: str) -> str:
+    path = urlsplit(url).path.lower()
+    if path.endswith(".m3u8"):
+        return "HLS"
+    if path.endswith(".mpd"):
+        return "DASH"
+    return "File video"
 
-        if path.endswith((".m3u8",)) or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
-            return [MediaCandidate(final_url, "HLS", content_type, size)]
-        if path.endswith(".mpd") or content_type == "application/dash+xml":
-            return [MediaCandidate(final_url, "DASH", content_type, size)]
-        if path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
-            return [MediaCandidate(final_url, "File video", content_type, size)]
 
-        if content_type in {"text/html", "application/xhtml+xml"}:
-            body = response.read(512_000).decode("utf-8", errors="replace")
-            parser = _MediaHTMLParser()
-            parser.feed(body)
-            found: list[MediaCandidate] = []
-            seen: set[str] = set()
-            for item in parser.urls:
-                absolute = urljoin(final_url, item)
-                try:
-                    absolute = validate_public_http_url(absolute)
-                except ValueError:
-                    continue
-                if absolute not in seen:
-                    seen.add(absolute)
-                    kind = "HLS" if urlsplit(absolute).path.lower().endswith(".m3u8") else (
-                        "DASH" if urlsplit(absolute).path.lower().endswith(".mpd") else "File video"
-                    )
-                    found.append(MediaCandidate(absolute, kind))
-            return found
-        return []
+def _same_origin(left: str, right: str) -> bool:
+    a, b = urlsplit(left), urlsplit(right)
+    def origin(parts):
+        scheme = parts.scheme.lower()
+        return (scheme, parts.hostname, parts.port or (443 if scheme == "https" else 80))
+    return origin(a) == origin(b)
+
+
+def analyze_url(
+    url: str,
+    timeout: int = 12,
+    max_pages: int = 1,
+    max_depth: int = _DEPTH_LIMIT,
+) -> list[MediaCandidate]:
+    """Find explicit media references, optionally crawling a bounded same-origin set of pages.
+
+    Page scripts are never executed; explicit media URLs in inline player
+    configuration may be extracted. Crawling remains same-origin and every
+    requested URL/redirect is validated before network access.
+    """
+    first_url = validate_public_http_url(url)
+    page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
+    depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
+    pending = deque([(first_url, 0)])
+    visited: set[str] = set()
+    seen_media: set[str] = set()
+    found: list[MediaCandidate] = []
+    opener = _opener()
+
+    while pending and len(visited) < page_budget:
+        page_url, depth = pending.popleft()
+        page_url, _fragment = urldefrag(page_url)
+        if page_url in visited:
+            continue
+        visited.add(page_url)
+        safe_url = validate_public_http_url(page_url)
+        request = Request(
+            safe_url,
+            headers={"User-Agent": "MyCinemaDownloader/0.1", "Range": "bytes=0-4095"},
+        )
+        with opener.open(request, timeout=timeout) as response:
+            final_url = validate_public_http_url(response.geturl())
+            content_type = response.headers.get_content_type().lower()
+            length_header = response.headers.get("Content-Length")
+            size = int(length_header) if length_header and length_header.isdigit() else None
+            path = urlsplit(final_url).path.lower()
+
+            if path.endswith(".m3u8") or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
+                media = [MediaCandidate(final_url, "HLS", content_type, size)]
+            elif path.endswith(".mpd") or content_type == "application/dash+xml":
+                media = [MediaCandidate(final_url, "DASH", content_type, size)]
+            elif path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
+                media = [MediaCandidate(final_url, "File video", content_type, size)]
+            elif content_type in {"text/html", "application/xhtml+xml"}:
+                body = response.read(_MAX_HTML_BYTES).decode("utf-8", errors="replace")
+                parser = _MediaHTMLParser()
+                parser.feed(body)
+                media = []
+                for item in parser.urls + _embedded_media_urls(parser.script_chunks):
+                    try:
+                        absolute = validate_public_http_url(urljoin(final_url, item))
+                    except ValueError:
+                        continue
+                    media.append(MediaCandidate(absolute, _kind_for_url(absolute)))
+                if depth < depth_budget and _same_origin(first_url, final_url):
+                    for link in parser.page_links:
+                        try:
+                            absolute = urldefrag(urljoin(final_url, link))[0]
+                            if absolute in visited or not _same_origin(first_url, absolute):
+                                continue
+                            absolute = validate_public_http_url(absolute)
+                        except ValueError:
+                            continue
+                        if absolute not in visited:
+                            pending.append((absolute, depth + 1))
+            else:
+                media = []
+
+            for item in media:
+                if item.url not in seen_media:
+                    seen_media.add(item.url)
+                    found.append(item)
+
+    return found
