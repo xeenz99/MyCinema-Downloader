@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -53,9 +53,10 @@ class _DownloadWorker(QThread):
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, url: str, target: str, kind: str = "File video"):
+    def __init__(self, url: str, target: str, kind: str = "File video", max_height: int | None = None):
         super().__init__()
         self.url, self.target, self.kind = url, target, kind
+        self.max_height = max_height
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -64,8 +65,9 @@ class _DownloadWorker(QThread):
     def run(self):
         try:
             download = {"HLS": download_hls, "DASH": download_dash}.get(self.kind, download_file)
+            options = {"max_height": self.max_height} if self.kind == "HLS" else {}
             path = download(
-                self.url, self.target, self._progress, self.cancel_event
+                self.url, self.target, self._progress, self.cancel_event, **options
             )
             self.completed.emit(str(path))
         except Exception as exc:
@@ -121,6 +123,13 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("Annulla")
         self.cancel_button.clicked.connect(self.cancel_download)
         self.cancel_button.setEnabled(False)
+        self.quality = QComboBox()
+        for label, height in [("Automatica", None), ("Fino a 2160p", 2160), ("Fino a 1080p", 1080), ("Fino a 720p", 720), ("Fino a 480p", 480), ("Fino a 360p", 360)]:
+            self.quality.addItem(label, height)
+        self.quality.setToolTip("Solo playlist master HLS: seleziona la migliore variante entro il limite. Nessuna conversione.")
+        self.quality.setEnabled(False)
+        controls.addWidget(QLabel("Qualità HLS:"))
+        controls.addWidget(self.quality)
         controls.addWidget(self.download_button)
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
@@ -150,6 +159,8 @@ class MainWindow(QMainWindow):
         self.extended_search.setEnabled(idle)
         self.download_button.setEnabled(idle and 0 <= self.table.currentRow() < len(self.candidates))
         self.cancel_button.setEnabled(downloading and not self._closing)
+        row = self.table.currentRow()
+        self.quality.setEnabled(idle and 0 <= row < len(self.candidates) and self.candidates[row].kind == "HLS")
 
     def analyze(self):
         if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
@@ -164,6 +175,7 @@ class MainWindow(QMainWindow):
         self.download_button.setEnabled(False)
         self.status.setText("Analisi in corso…")
         self.extended_search.setEnabled(False)
+        self.quality.setEnabled(False)
         self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
@@ -202,7 +214,9 @@ class MainWindow(QMainWindow):
         self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setValue(0)
-        self.downloader = _DownloadWorker(item.url, target, item.kind)
+        self.extended_search.setEnabled(False)
+        self.quality.setEnabled(False)
+        self.downloader = _DownloadWorker(item.url, target, item.kind, self.quality.currentData() if item.kind == "HLS" else None)
         self.downloader.progress.connect(self.progress.setValue)
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)

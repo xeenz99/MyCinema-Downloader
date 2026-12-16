@@ -174,3 +174,34 @@ def test_extended_search_disabled_by_default(monkeypatch):
             window.analyzer.wait(6000)
         application.processEvents()
         window.close()
+
+def test_quality_selection_applies_only_to_hls(monkeypatch, tmp_path):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    target = tmp_path / "movie.ts"
+    received = []
+
+    def download(url, destination, progress, cancel_event, **options):
+        received.append(options)
+        return target
+
+    monkeypatch.setattr(app, "download_hls", download)
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
+    try:
+        assert not window.quality.isEnabled()
+        window.show_candidates([MediaCandidate("https://example.test/stream.m3u8", "HLS"),
+                                MediaCandidate("https://example.test/movie.mp4", "File video")], app.AnalysisStats())
+        assert window.quality.isEnabled()
+        window.quality.setCurrentIndex(window.quality.findData(720))
+        window.table.selectRow(1)
+        assert not window.quality.isEnabled()
+        window.table.selectRow(0)
+        assert window.quality.isEnabled()
+        window.download_button.click()
+        wait_until(application, lambda: window.download_button.isEnabled())
+        assert received == [{"max_height": 720}]
+    finally:
+        if window.downloader is not None:
+            window.downloader.wait(6000)
+        application.processEvents()
+        window.close()

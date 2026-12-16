@@ -236,3 +236,45 @@ two.ts
 
     assert not target.exists()
     assert not (tmp_path / "limited.ts.part").exists()
+
+@pytest.mark.parametrize("ceiling,expected", [(None, "high"), (1080, "high"), (720, "low")])
+def test_master_quality_ceiling(monkeypatch, ceiling, expected):
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    master = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4000000
+unknown.m3u8
+"""
+    assert hls._select_master_variant(master, "https://cdn.example/master.m3u8", ceiling) == "https://cdn.example/" + expected + ".m3u8"
+    with pytest.raises(hls.UnsupportedHLSError, match="risoluzione richiesta"):
+        hls._select_master_variant(master, "https://cdn.example/master.m3u8", 480)
+
+
+def test_hls_download_honors_quality_ceiling(tmp_path, monkeypatch):
+    master = b"""#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+high.m3u8
+"""
+    media = b"#EXTM3U\n#EXTINF:4,\nlow.ts\n#EXT-X-ENDLIST\n"
+    bodies = {"https://cdn.example/master.m3u8": master,
+              "https://cdn.example/low.m3u8": media,
+              "https://cdn.example/low.ts": b"LOW"}
+    monkeypatch.setattr(hls, "_open", lambda url, timeout: Response(bodies[url], url))
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    target = tmp_path / "low.ts"
+    hls.download_hls("https://cdn.example/master.m3u8", target, max_height=720)
+    assert target.read_bytes() == b"LOW"
+
+
+def test_media_playlist_with_unknown_resolution_requires_automatic(tmp_path, monkeypatch):
+    media = b"#EXTM3U\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n"
+    monkeypatch.setattr(hls, "_open", lambda url, timeout: Response(media, url))
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    with pytest.raises(hls.UnsupportedHLSError, match="qualità automatica"):
+        hls.download_hls("https://cdn.example/media.m3u8", tmp_path / "video.ts", max_height=720)
+    assert list(tmp_path.iterdir()) == []

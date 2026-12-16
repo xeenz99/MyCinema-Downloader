@@ -55,7 +55,7 @@ def _attributes(value: str) -> dict[str, str]:
     return result
 
 
-def _select_master_variant(text: str, base_url: str) -> str:
+def _select_master_variant(text: str, base_url: str, max_height: int | None = None) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines or lines[0] != "#EXTM3U":
         raise UnsupportedHLSError("Intestazione HLS master non valida.")
@@ -102,11 +102,16 @@ def _select_master_variant(text: str, base_url: str) -> str:
         if width and height and width * height > MAX_VARIANT_PIXELS:
             pending = None
             continue
+        if max_height is not None and not (0 < height <= max_height):
+            pending = None
+            continue
         variants.append(((width * height, bandwidth), variant_url))
         pending = None
     if pending is not None:
         raise UnsupportedHLSError("Playlist master HLS non valida: variante senza URI.")
     if not variants:
+        if max_height is not None:
+            raise UnsupportedHLSError("Nessuna variante HLS compatibile con la risoluzione richiesta.")
         raise UnsupportedHLSError("Nessuna variante HLS compatibile entro i limiti consentiti.")
     return max(variants, key=lambda item: item[0])[1]
 
@@ -147,14 +152,19 @@ def _resolve_media_playlist(text: str, base_url: str) -> tuple[list[str], str]:
 
 
 def download_hls(url: str, destination: str | Path, progress=None,
-                 cancel_event: threading.Event | None = None, timeout: int = 20) -> Path:
-    """Download a conservative unencrypted finite HLS VOD variant."""
+                 cancel_event: threading.Event | None = None, timeout: int = 20,
+                 *, max_height: int | None = None) -> Path:
+    """Download a clear HLS VOD; optional resolution ceiling for a master playlist."""
+    if max_height is not None and (type(max_height) is not int or max_height <= 0):
+        raise ValueError("Limite di risoluzione non valido.")
     playlist, final_url = _read_playlist(url, timeout)
     if any(line.strip().startswith("#EXT-X-STREAM-INF") for line in playlist.splitlines()):
-        variant_url = _select_master_variant(playlist, final_url)
+        variant_url = _select_master_variant(playlist, final_url, max_height)
         playlist, final_url = _read_playlist(variant_url, timeout)
         if any(line.strip().startswith("#EXT-X-STREAM-INF") for line in playlist.splitlines()):
             raise UnsupportedHLSError("Playlist master HLS annidata: non supportata.")
+    elif max_height is not None:
+        raise UnsupportedHLSError("La playlist HLS non dichiara varianti: usa qualità automatica.")
     segment_urls, _ = _resolve_media_playlist(playlist, final_url)
     target = Path(destination)
     received = 0
