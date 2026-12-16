@@ -87,11 +87,14 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(["Tipo", "Indirizzo", "Dimensione"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.itemSelectionChanged.connect(self._refresh_controls)
         layout.addWidget(self.table, 1)
 
         controls = QHBoxLayout()
         self.download_button = QPushButton("Scarica selezionato")
         self.download_button.clicked.connect(self.download_selected)
+        self.download_button.setEnabled(False)
         self.cancel_button = QPushButton("Annulla")
         self.cancel_button.clicked.connect(self.cancel_download)
         self.cancel_button.setEnabled(False)
@@ -106,21 +109,33 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.progress)
         self.setCentralWidget(root)
 
+    def _refresh_controls(self):
+        # Qt selection changes during table construction can precede the buttons.
+        if not hasattr(self, "download_button"):
+            return
+        analyzing = self.analyzer is not None and self.analyzer.isRunning()
+        downloading = self.downloader is not None and self.downloader.isRunning()
+        idle = not (self._closing or analyzing or downloading)
+        self.analyze_button.setEnabled(idle)
+        self.download_button.setEnabled(idle and 0 <= self.table.currentRow() < len(self.candidates))
+        self.cancel_button.setEnabled(downloading and not self._closing)
+
     def analyze(self):
-        if self.analyzer and self.analyzer.isRunning():
+        if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
             return
         url = self.url.text().strip()
         if not url:
             QMessageBox.information(self, "URL mancante", "Inserisci un URL da analizzare.")
             return
-        self.analyze_button.setEnabled(False)
         self.candidates = []
         self.table.setRowCount(0)
+        self.analyze_button.setEnabled(False)
+        self.download_button.setEnabled(False)
         self.status.setText("Analisi in corso…")
         self.analyzer = _AnalyzeWorker(url)
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
-        self.analyzer.finished.connect(lambda: self.analyze_button.setEnabled(True))
+        self.analyzer.finished.connect(self._refresh_controls)
         self.analyzer.start()
 
     def show_candidates(self, candidates, stats):
@@ -132,12 +147,16 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 2, QTableWidgetItem(
                 f"{item.size / 1024 / 1024:.1f} MB" if item.size is not None else "N/D"
             ))
+        if self.candidates:
+            self.table.selectRow(0)
         self.status.setText(analysis_summary(self.candidates, stats))
 
     def show_error(self, message: str):
         self.status.setText(f"Errore: {message}")
 
     def download_selected(self):
+        if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
+            return
         row = self.table.currentRow()
         if row < 0 or row >= len(self.candidates):
             QMessageBox.information(self, "Selezione", "Seleziona prima un contenuto.")
@@ -148,6 +167,7 @@ class MainWindow(QMainWindow):
         if not target:
             return
         self.download_button.setEnabled(False)
+        self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.progress.setValue(0)
         self.downloader = _DownloadWorker(item.url, target, item.kind)
@@ -155,6 +175,7 @@ class MainWindow(QMainWindow):
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)
         self.downloader.finished.connect(self.download_finished)
+        self.status.setText("Download in corso…")
         self.downloader.start()
 
     def cancel_download(self):
@@ -170,8 +191,7 @@ class MainWindow(QMainWindow):
         self.status.setText(f"Download non completato: {message}")
 
     def download_finished(self):
-        self.download_button.setEnabled(True)
-        self.cancel_button.setEnabled(False)
+        self._refresh_controls()
 
     def closeEvent(self, event):
         active_workers = [

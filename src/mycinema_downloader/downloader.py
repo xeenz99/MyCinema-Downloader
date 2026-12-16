@@ -27,6 +27,19 @@ def download_file(url: str, destination: str | Path, progress=None,
     with atomic_download(target, cancel_event) as output:
         with opener.open(request, timeout=timeout) as response:
             validate_public_http_url(response.geturl())
+            # A complete direct download must not be an HTML/JSON error page
+            # or an unsolicited partial response.
+            content_type = response.headers.get_content_type().lower()
+            if (content_type.startswith("text/") or content_type in {
+                    "application/json", "application/problem+json",
+                    "application/xhtml+xml", "application/xml",
+                    "application/dash+xml", "application/vnd.apple.mpegurl",
+                    "application/x-mpegurl",
+            } or content_type.endswith(("+json", "+xml"))):
+                raise ValueError("Il server non ha restituito un file video diretto.")
+            if (getattr(response, "status", None) == 206
+                    or response.headers.get("Content-Range") is not None):
+                raise ValueError("Il server ha restituito soltanto una parte del file.")
             total_header = response.headers.get("Content-Length")
             total = int(total_header) if total_header and total_header.isdigit() else None
             received = 0
