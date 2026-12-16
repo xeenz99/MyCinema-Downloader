@@ -9,7 +9,7 @@ Il progetto è separato da MyCinema; l'integrazione con la Raccolta verrà affro
 Prototipo iniziale. Questa base implementa:
 - validazione URL HTTP/HTTPS e protezioni SSRF con DNS pinning;
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici; il tipo MIME dichiarato prevale sul nome del file, le pagine HTML vengono analizzate anche quando terminano in .mp4/.m3u8/.mpd e l'estensione da sola è un indizio soltanto per risposte generiche o prive di tipo; i manifest dichiarati esplicitamente come testo semplice non vengono identificati direttamente;
-- individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript;
+- individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript; lettura di metadati VideoObject.contentUrl, sorgenti JSON con MIME video/HLS/DASH, link preload/alternate/enclosure e object/embed tipizzati, anche per indirizzi privi di estensione;
 - ricerca estesa opzionale negli script esterni HTTPS della pagina iniziale, limitata alla stessa origine e senza esecuzione JavaScript;
 - prototipo interno di raccolta HTML/script in memoria per una futura riproduzione offline isolata; non esegue ancora contenuti esterni;
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
