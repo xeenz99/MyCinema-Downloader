@@ -278,3 +278,73 @@ def test_media_playlist_with_unknown_resolution_requires_automatic(tmp_path, mon
     with pytest.raises(hls.UnsupportedHLSError, match="qualità automatica"):
         hls.download_hls("https://cdn.example/media.m3u8", tmp_path / "video.ts", max_height=720)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_master_accepts_in_band_audio_and_skips_external_group(monkeypatch):
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="embedded",NAME="Italiano",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="external",NAME="English",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,AUDIO="external"
+high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="embedded"
+low.m3u8
+"""
+    assert hls._select_master_variant(master, "https://cdn.example/master.m3u8") == "https://cdn.example/low.m3u8"
+
+
+def test_master_mixed_audio_group_not_silently_discarded():
+    master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mix",NAME="Italiano"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mix",NAME="English",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="mix"
+video.m3u8
+"""
+    with pytest.raises(hls.UnsupportedHLSError, match="tracce audio"):
+        hls._select_master_variant(master, "https://cdn.example/master.m3u8")
+
+
+@pytest.mark.parametrize("directive", [
+    '#EXT-X-KEY:METHOD=AES-128,URI="METHOD=NONE"',
+    '#EXT-X-KEY:METHOD=NONE,URI="key.bin"',
+    '#EXT-X-KEY:METHOD=NONE,METHOD=AES-128',
+    '#EXT-X-SESSION-KEY:METHOD=NONE',
+    '#EXT-X-MAP:URI="init.mp4",BYTERANGE="100@0"',
+    '#EXT-X-DISCONTINUITY',
+    '#EXT-X-GAP',
+])
+def test_unsupported_directives_never_open_segments(monkeypatch, directive):
+    def unexpected(url):
+        pytest.fail("segment should not be validated before directive rejection")
+    # MAP is checked before any URL validation; all other directives precede parsing.
+    monkeypatch.setattr(hls, "validate_public_http_url", unexpected)
+    text = "#EXTM3U\n" + directive + "\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n"
+    with pytest.raises(hls.UnsupportedHLSError):
+        hls._resolve_media_playlist(text, "https://cdn.example/list.m3u8")
+
+
+@pytest.mark.parametrize("first,second", [
+    ('#EXT-X-MAP:URI="init.mp4"\n', '#EXT-X-MAP:URI="other.mp4"\n'),
+    ('', '#EXT-X-MAP:URI="init.mp4"\n'),
+])
+def test_changed_or_late_initialization_rejected(monkeypatch, first, second):
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    text = "#EXTM3U\n" + first + "#EXTINF:4,\na.m4s\n" + second + "#EXTINF:4,\nb.m4s\n#EXT-X-ENDLIST\n"
+    with pytest.raises(hls.UnsupportedHLSError, match="inizializzazione"):
+        hls._resolve_media_playlist(text, "https://cdn.example/list.m3u8")
+
+
+def test_repeated_same_map_and_clear_method(monkeypatch):
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    text = """#EXTM3U
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4,
+a.m4s
+#EXT-X-MAP:URI="./init.mp4"
+#EXTINF:4,
+b.m4s
+#EXT-X-ENDLIST
+"""
+    urls, _ = hls._resolve_media_playlist(text, "https://cdn.example/list.m3u8")
+    assert urls == ["https://cdn.example/init.mp4", "https://cdn.example/a.m4s", "https://cdn.example/b.m4s"]
