@@ -14,6 +14,8 @@ Prototipo iniziale. Questa base implementa:
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
+- avanzamento in MiB anche quando la dimensione totale non è nota; il 100% compare soltanto dopo il salvataggio;
+- nomi suggeriti senza query o caratteri non validi per Windows. Per HLS/DASH o file di formato ignoto viene suggerita l’estensione neutra `.video`: si può scegliere quella corretta se nota. Non viene effettuata conversione;
 - rifiuto di risposte HTTP parziali e documenti HTML/JSON/XML dichiarati come tali durante un download diretto (non è una verifica del codec o dell'integrità del contenitore);
 - salvataggio tramite file temporanei esclusivi, senza sovrascrivere file esistenti; i download diretti incompleti non vengono pubblicati;
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;

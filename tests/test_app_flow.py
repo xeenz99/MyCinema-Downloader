@@ -205,3 +205,40 @@ def test_quality_selection_applies_only_to_hls(monkeypatch, tmp_path):
             window.downloader.wait(6000)
         application.processEvents()
         window.close()
+
+def test_progress_distinguishes_unknown_size_and_published_file():
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    try:
+        window.update_download_progress(2 ** 32, None)
+        assert window.progress.maximum() == 0
+        assert "4096.00 MiB" in window.download_details.text()
+        window.update_download_progress(100, 100)
+        assert window.progress.maximum() == 100
+        assert window.progress.value() == 99
+        window.download_done("video.mp4")
+        assert window.progress.value() == 100
+        window.update_download_progress(10, None)
+        window.download_error("Errore di rete")
+        assert window.progress.maximum() == 100
+        assert window.progress.value() == 0
+        assert "non completato" in window.download_details.text()
+    finally:
+        window.close()
+
+
+def test_save_dialog_uses_safe_name_without_query(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    names = []
+    def save(parent, caption, suggested):
+        names.append(suggested)
+        return "", ""
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName", save)
+    try:
+        window.show_candidates([MediaCandidate("https://example.test/list.m3u8?secret=x", "HLS")], app.AnalysisStats())
+        window.download_button.click()
+        assert names == ["list.video"]
+        assert window.downloader is None
+    finally:
+        window.close()
