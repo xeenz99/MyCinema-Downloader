@@ -58,3 +58,7 @@ python -m pytest
 Gli URL sono input non attendibili. Sono rifiutati protocolli diversi da HTTP/HTTPS, localhost, indirizzi IP privati/link-local e redirect verso destinazioni non pubbliche. Il client verifica e blocca gli indirizzi DNS non pubblici e disabilita i proxy automatici.
 
 Utilizzare esclusivamente contenuti che si è autorizzati a scaricare. Non sono previste funzioni per aggirare DRM, paywall, login o restrizioni di accesso.
+
+## Unione locale sperimentale (Alpha 8)
+
+Il modulo interno `local_mux.py` permette una prova di multiplexing locale MKV senza ricodifica, con FFmpeg affidabile indicato esplicitamente dal chiamante. Accetta tracce complete MP4/MOV/M4A o MPEG-TS, limita i protocolli a file, forza i demuxer previsti, disabilita i riferimenti esterni MOV e non passa URL a FFmpeg. Non è un confine OS per contenuti non attendibili. Il risultato è pubblicato senza sovrascrittura, con annullamento e timeout. FFmpeg non è incluso né scaricato automaticamente; il modulo non è ancora collegato ai download HLS/DASH o all'interfaccia. Le prove simulate sono obbligatorie; la prova reale usa FFmpeg e FFprobe soltanto se già disponibili nell'ambiente.
