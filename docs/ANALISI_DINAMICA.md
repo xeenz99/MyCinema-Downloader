@@ -33,3 +33,7 @@ Aggiunta una configurazione Windows Sandbox offline con cartella di build dedica
 ## Client HTTPS sperimentale
 
 `controlled_fetch.py` prepara un componente separato di accesso GET, senza cookie o credenziali, a una sola origine HTTPS porta 443 dichiarata dal chiamante. Riusa la validazione DNS e il socket con indirizzo verificato, rifiuta i redirect fuori origine prima di richiederli, limita richieste, redirect, tipi e dimensioni delle risorse testuali. Non esegue script, non espone un server proxy e non è collegato a Qt WebEngine. L'origine indicata non costituisce prova di autorizzazione. I timeout dei socket non equivalgono a una scadenza complessiva; la suite usa risposte simulate, non prova isolamento di rete del browser. Rimangono indispensabili un confine verificabile e prove reali prima di abilitare navigazione esterna.
+
+## Ricerca esplicita negli script esterni
+
+Il componente sperimentale `script_discovery.py` usa una sola sessione HTTPS controllata per leggere la pagina e fino a otto riferimenti script della stessa origine. Estrae fino a cinquanta URL video espliciti della stessa origine, senza eseguire JavaScript, seguire import dinamici, scaricare video o abilitare la navigazione. I riferimenti relativi sono interpretati rispetto alla pagina HTML: è una ricerca euristica, non un interprete JS. Errori secondari non eliminano i risultati già ottenuti. Non è ancora collegato all'interfaccia; il confine di rete del browser rimane da verificare.
