@@ -427,3 +427,52 @@ def test_hls_audio_requires_selected_ffmpeg(monkeypatch):
         assert window.queue.jobs == ()
     finally:
         window.close()
+
+
+def test_external_player_option_reaches_analyzer(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    options = []
+    def analyze(url, **kwargs):
+        options.append(kwargs["external_embeds"])
+        return []
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    try:
+        assert not window.external_players.isChecked()
+        window.external_players.setChecked(True)
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert options == [True]
+        assert window.external_players.isEnabled()
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
+
+
+def test_search_limits_are_copied_into_worker(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    options = []
+    def analyze(url, **kwargs):
+        options.append((kwargs["max_pages"], kwargs["max_depth"]))
+        return []
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    try:
+        assert window.search_pages.value() == 15
+        assert window.search_depth.value() == 2
+        window.search_pages.setValue(60)
+        window.search_depth.setValue(4)
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert options == [(60, 4)]
+        assert window.search_pages.isEnabled()
+        assert window.search_depth.isEnabled()
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
