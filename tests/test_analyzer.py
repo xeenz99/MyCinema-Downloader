@@ -462,3 +462,71 @@ def test_structured_media_discovery(monkeypatch, html, expected):
         "open": lambda self, request, timeout=0: Response()
     })())
     assert [(item.url, item.kind, item.content_type) for item in analyzer.analyze_url("https://site.example/watch")] == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_explicit_external_iframe_opt_in(monkeypatch, enabled):
+    pages = {
+        "https://site.example/watch": b'<a href="https://other.example/unrelated">Other</a><iframe data-src="https://player.example/embed"></iframe>',
+        "https://player.example/embed": b'<a href="https://player.example/catalog">Catalog</a><iframe src="https://nested.example/player"></iframe><video src="/licensed.mp4"></video>',
+        "https://nested.example/player": b'<video src="/extra.webm"></video>',
+    }
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            return pages[self.url]
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    results = analyzer.analyze_url("https://site.example/watch", max_pages=5,
+                                   external_embeds=enabled, stats=stats)
+    assert calls == (list(pages) if enabled else ["https://site.example/watch"])
+    assert [item.url for item in results] == ([
+        "https://player.example/licensed.mp4", "https://nested.example/extra.webm"
+    ] if enabled else [])
+    assert stats.external_embeds == (2 if enabled else 0)
+
+
+def test_external_iframe_shares_budget_and_rejects_private_destination(monkeypatch):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            if self.url.endswith("/watch"):
+                return b'<iframe src="http://127.0.0.1/local"></iframe><iframe src="https://player.example/one"></iframe><iframe src="https://player.example/two"></iframe>'
+            return b'<video src="/licensed.mp4"></video>'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    def validate(url):
+        if "127.0.0.1" in url:
+            raise ValueError("private destination")
+        return url
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", validate)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    results = analyzer.analyze_url("https://site.example/watch", max_pages=2,
+                                   external_embeds=True, stats=stats)
+    assert calls == ["https://site.example/watch", "https://player.example/one"]
+    assert [item.url for item in results] == ["https://player.example/licensed.mp4"]
+    assert stats.external_embeds == 1
+    assert stats.page_limit_reached

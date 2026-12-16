@@ -43,6 +43,7 @@ class AnalysisStats:
     truncated_pages: int = 0
     page_limit_reached: bool = False
     extended_summary: str = ""
+    external_embeds: int = 0
 
 
 def analysis_error_message(exc: Exception) -> str:
@@ -70,6 +71,8 @@ def analysis_summary(candidates: list[MediaCandidate], stats: AnalysisStats) -> 
         if stats.script_pages:
             message += " Il sito contiene JavaScript: il motore statico non esegue script."
     message += f" Pagine analizzate: {stats.inspected}/{stats.attempted}."
+    if stats.external_embeds:
+        message += f" Player esterni analizzati: {stats.external_embeds}."
     if stats.failed:
         message += f" Pagine non analizzate: {stats.failed}."
     if stats.truncated_pages:
@@ -90,12 +93,12 @@ class _MediaHTMLParser(HTMLParser):
         super().__init__()
         self.urls: list[str] = []
         self.page_links: list[str] = []
+        self.embed_links: list[str] = []
         self.script_chunks: list[str] = []
         self.structured_chunks: list[str] = []
         self.typed_urls: list[tuple[str, str]] = []
         self._inside_script = False
         self._structured = False
-        self._video_depth = 0
         self.has_script = False
 
     def handle_data(self, data):
@@ -108,8 +111,6 @@ class _MediaHTMLParser(HTMLParser):
         if tag.lower() == "script":
             self._inside_script = False
             self._structured = False
-        if tag.lower() == "video":
-            self._video_depth = max(0, self._video_depth - 1)
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -117,8 +118,6 @@ class _MediaHTMLParser(HTMLParser):
             self._inside_script = True
             self._structured = (values.get("type") or "").split(";", 1)[0].strip().lower() in {"application/ld+json", "application/json"}
             self.has_script = True
-        if tag == "video":
-            self._video_depth += 1
         mime = (values.get("type") or "").split(";", 1)[0].strip().lower()
         if tag in {"video", "source"} and _kind_for_mime(mime):
             for attr in ("src", "data-src", "data-video-src"):
@@ -140,8 +139,10 @@ class _MediaHTMLParser(HTMLParser):
                 self.urls.append(value)
         if tag in {"video", "source"} and values.get("src"):
             self.urls.append(values["src"])
-        elif tag == "iframe" and values.get("src"):
-            self.page_links.append(values["src"])
+        elif tag == "iframe":
+            for attribute in ("src", "data-src", "data-embed-url"):
+                if values.get(attribute):
+                    self.embed_links.append(values[attribute])
         elif tag == "a" and values.get("href"):
             href = values["href"]
             if _has_media_extension(href):
@@ -260,12 +261,17 @@ def analyze_url(
     on_warning: Callable[[str], None] | None = None,
     stats: AnalysisStats | None = None,
     cancel_event: Event | None = None,
+    *,
+    external_embeds: bool = False,
 ) -> list[MediaCandidate]:
     """Find explicit media references, optionally crawling a bounded same-origin set of pages.
 
     Page scripts are never executed; explicit media URLs in inline player
-    configuration may be extracted. Crawling remains same-origin and every
-    requested URL/redirect is validated before network access. A failure on
+    configuration may be extracted. Ordinary link crawling remains same-origin.
+    Optional explicit iframe traversal may inspect public external players,
+    within the same shared page/depth budget. Every requested URL and redirect
+    is validated before network access; no credentials or browser session
+    are supplied. A failure on
     a secondary page preserves other results and optionally reports a warning.
     The initial URL still raises an error if it cannot be inspected.
     """
@@ -274,7 +280,7 @@ def analyze_url(
     first_url = urldefrag(validate_public_http_url(url))[0]
     page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
     depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
-    pending = deque([(first_url, 0)])
+    pending = deque([(first_url, 0, False)])
     queued = {first_url}
     visited: set[str] = set()
     seen_media: set[str] = set()
@@ -283,7 +289,7 @@ def analyze_url(
 
     while pending and len(visited) < page_budget:
         check_cancelled(cancel_event)
-        page_url, depth = pending.popleft()
+        page_url, depth, is_embed = pending.popleft()
         page_url, _fragment = urldefrag(page_url)
         if page_url in visited:
             continue
@@ -335,23 +341,31 @@ def analyze_url(
                             continue
                         mime = hints.get(item, "")
                         media.append(MediaCandidate(absolute, _kind_for_mime(mime) or _kind_for_url(absolute), mime))
-                    if depth < depth_budget and _same_origin(first_url, final_url):
-                        for link in parser.page_links:
+                    if depth < depth_budget:
+                        root_origin = _same_origin(first_url, final_url)
+                        # Prefer explicitly embedded players over ordinary links.
+                        # Never expand arbitrary links on a third-party player.
+                        links = [(link, True) for link in parser.embed_links] if root_origin or external_embeds else []
+                        if root_origin:
+                            links.extend((link, False) for link in parser.page_links)
+                        for link, embedded in links:
                             check_cancelled(cancel_event)
                             try:
                                 absolute = urldefrag(urljoin(final_url, link))[0]
-                                if absolute in queued or not _same_origin(first_url, absolute):
+                                if absolute in queued:
                                     continue
+                                if not _same_origin(first_url, absolute) and not (embedded and external_embeds):
+                                    continue
+                                if len(queued) >= page_budget:
+                                    stats.page_limit_reached = True
+                                    break
                                 absolute = validate_public_http_url(absolute)
                             except ValueError:
                                 continue
                             if absolute in queued:
                                 continue
-                            if len(queued) >= page_budget:
-                                stats.page_limit_reached = True
-                                break
                             queued.add(absolute)
-                            pending.append((absolute, depth + 1))
+                            pending.append((absolute, depth + 1, embedded))
                 elif (content_type in _GENERIC_BINARY or not response.headers.get("Content-Type")) and _has_media_extension(final_url):
                     # An absent/unspecific MIME type permits a suffix hint only.
                     # The downloader independently verifies the actual response.
@@ -360,6 +374,8 @@ def analyze_url(
                     media = []
 
                 stats.inspected += 1
+                if is_embed and not _same_origin(first_url, final_url):
+                    stats.external_embeds += 1
                 for item in media:
                     if item.url not in seen_media:
                         seen_media.add(item.url)
