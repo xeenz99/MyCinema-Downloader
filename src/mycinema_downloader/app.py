@@ -21,6 +21,7 @@ from .hls import download_hls
 class _AnalyzeWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
+    warning = Signal(str)
 
     def __init__(self, url: str):
         super().__init__()
@@ -28,7 +29,7 @@ class _AnalyzeWorker(QThread):
 
     def run(self):
         try:
-            self.completed.emit(analyze_url(self.url, max_pages=15, max_depth=2))
+            self.completed.emit(analyze_url(self.url, max_pages=15, max_depth=2, on_warning=self.warning.emit))
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -69,6 +70,7 @@ class MainWindow(QMainWindow):
         self.analyzer: _AnalyzeWorker | None = None
         self.downloader: _DownloadWorker | None = None
         self._closing = False
+        self._analysis_warnings = 0
 
         root = QWidget()
         layout = QVBoxLayout(root)
@@ -111,12 +113,17 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "URL mancante", "Inserisci un URL da analizzare.")
             return
         self.analyze_button.setEnabled(False)
+        self._analysis_warnings = 0
         self.status.setText("Analisi in corso…")
         self.analyzer = _AnalyzeWorker(url)
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
+        self.analyzer.warning.connect(self._record_analysis_warning)
         self.analyzer.finished.connect(lambda: self.analyze_button.setEnabled(True))
         self.analyzer.start()
+
+    def _record_analysis_warning(self, message):
+        self._analysis_warnings += 1
 
     def show_candidates(self, candidates):
         self.candidates = list(candidates)
@@ -130,6 +137,8 @@ class MainWindow(QMainWindow):
         self.status.setText(f"Trovati {len(self.candidates)} contenuti.")
         if not self.candidates:
             self.status.setText("Nessun file video o manifest esplicito individuato.")
+        if self._analysis_warnings:
+            self.status.setText(self.status.text() + f" Pagine non analizzate: {self._analysis_warnings}.")
 
     def show_error(self, message: str):
         self.status.setText(f"Errore: {message}")
