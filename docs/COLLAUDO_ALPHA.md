@@ -11,3 +11,5 @@ Questa è una build portatile sperimentale, indipendente da MyCinema. Non richie
 7. Riportare versione/commit, passaggi, esito atteso e osservato, senza URL riservati, credenziali o dati personali.
 
 Il collaudo CI usa una finestra Qt offscreen; non sostituisce il test visivo e il download reale sul PC dell'utente. Il pacchetto Alpha non è ancora una release stabile. Verificare la licenza e gli avvisi di redistribuzione delle dipendenze prima di una pubblicazione generale.
+
+Se presente il pulsante **Verifica browser (sperimentale)**, premilo per verificare il motore JavaScript su una pagina dimostrativa interna. Non prova la compatibilità con siti esterni e non usa l'URL inserito nella finestra.

@@ -5,11 +5,10 @@ establish a complete security boundary for untrusted JavaScript.
 """
 import json
 import os
-import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWebEngineCore import (
     QWebEnginePage, QWebEngineProfile, QWebEngineSettings,
@@ -32,6 +31,10 @@ class BlockRequests(QWebEngineUrlRequestInterceptor):
 
 
 def main():
+    if os.environ.get("QTWEBENGINE_DISABLE_SANDBOX", "") not in ("", "0"):
+        return 2
+    if "--no-sandbox" in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", ""):
+        return 2
     app = QApplication([])
     profile = QWebEngineProfile()
     interceptor = BlockRequests(profile)
@@ -82,12 +85,17 @@ document.documentElement.appendChild(image);
     timeout.stop()
     # Destroy the page before its profile.
     page.deleteLater()
-    app.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    profile.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     if not result:
-        print("Browser fixture failed or timed out", file=sys.stderr)
         return 1
-    print(json.dumps(result))
-    return 0
+    try:
+        dom = json.loads(result["dom"])
+    except (ValueError, TypeError, KeyError):
+        return 1
+    return 0 if (result["off_the_record"] and "https" in result["blocked"]
+                 and dom == {"videos": 1, "generated": "synthetic", "imageFailed": "yes"}) else 1
 
 
 if __name__ == "__main__":
