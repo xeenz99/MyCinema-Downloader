@@ -7,6 +7,8 @@ import base64
 import json
 import os
 
+from .dom_results import decode_dom_urls
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer
@@ -117,9 +119,13 @@ def main():
         return 1
     try:
         dom = json.loads(result["dom"])
+        # The synthetic page is deliberately not DNS-resolvable. Exercise
+        # only structural decoding; real candidates require public validation.
+        sources = decode_dom_urls(json.dumps([dom["source"]]), "https://example.invalid/fixture.html")
     except (ValueError, TypeError, KeyError):
         return 1
     return 0 if (result["off_the_record"] and "https" in result["blocked"]
+                 and sources == (_FIXTURE_MEDIA,)
                  and dom == {"videos": 1, "generated": "synthetic",
                              "source": _FIXTURE_MEDIA, "imageFailed": "yes"}) else 1
 
