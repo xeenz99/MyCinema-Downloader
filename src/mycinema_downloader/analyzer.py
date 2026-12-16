@@ -14,7 +14,10 @@ from urllib.request import HTTPRedirectHandler, Request
 from .secure_http import safe_opener
 from .security import validate_public_http_url
 
-_MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".m3u8", ".mpd")
+_MEDIA_EXTENSIONS = (".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".ts", ".m3u8", ".mpd")
+_HLS_TYPES = {"application/vnd.apple.mpegurl", "application/x-mpegurl",
+              "audio/mpegurl", "audio/x-mpegurl"}
+_GENERIC_BINARY = {"application/octet-stream", "binary/octet-stream"}
 _PAGE_LIMIT = 15
 _DEPTH_LIMIT = 2
 _MAX_HTML_BYTES = 512_000
@@ -212,13 +215,13 @@ def analyze_url(
                 content_type = response.headers.get_content_type().lower()
                 length_header = response.headers.get("Content-Length")
                 size = int(length_header) if length_header and length_header.isdigit() else None
-                path = urlsplit(final_url).path.lower()
-
-                if path.endswith(".m3u8") or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
+                # Declared response types outrank path suffixes: a page named
+                # movie.mp4 may still be HTML, JSON or an error document.
+                if content_type in _HLS_TYPES:
                     media = [MediaCandidate(final_url, "HLS", content_type, size)]
-                elif path.endswith(".mpd") or content_type == "application/dash+xml":
+                elif content_type == "application/dash+xml":
                     media = [MediaCandidate(final_url, "DASH", content_type, size)]
-                elif path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
+                elif content_type.startswith("video/"):
                     media = [MediaCandidate(final_url, "File video", content_type, size)]
                 elif content_type in {"text/html", "application/xhtml+xml"}:
                     body = response.read(_MAX_HTML_BYTES + 1)
@@ -251,6 +254,10 @@ def analyze_url(
                                 break
                             queued.add(absolute)
                             pending.append((absolute, depth + 1))
+                elif (content_type in _GENERIC_BINARY or not response.headers.get("Content-Type")) and _has_media_extension(final_url):
+                    # An absent/unspecific MIME type permits a suffix hint only.
+                    # The downloader independently verifies the actual response.
+                    media = [MediaCandidate(final_url, _kind_for_url(final_url), content_type, size)]
                 else:
                     media = []
 
