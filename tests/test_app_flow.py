@@ -242,3 +242,107 @@ def test_save_dialog_uses_safe_name_without_query(monkeypatch):
         assert window.downloader is None
     finally:
         window.close()
+
+def test_queue_continues_after_failure_and_removes_pending(monkeypatch, tmp_path):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    release = threading.Event()
+    calls = []
+
+    def download(url, destination, progress, cancel_event):
+        calls.append(url)
+        if url.endswith("/one.mp4"):
+            assert release.wait(5)
+            raise OSError("network")
+        assert url.endswith("/three.mp4")
+        return destination
+
+    monkeypatch.setattr(app, "download_file", download)
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName",
+                        lambda parent, caption, suggested: (str(tmp_path / suggested), ""))
+    try:
+        window.show_candidates([MediaCandidate("https://example.test/" + name, "File video")
+                                for name in ("one.mp4", "two.mp4", "three.mp4")], app.AnalysisStats())
+        window.download_button.click()
+        window.table.selectRow(1)
+        assert window.enqueue_button.isEnabled()
+        window.enqueue_button.click()
+        window.table.selectRow(2)
+        window.enqueue_button.click()
+        assert [j.state for j in window.queue.jobs] == ["running", "pending", "pending"]
+        window.queue_table.selectRow(1)
+        assert window.remove_button.isEnabled()
+        window.remove_button.click()
+        release.set()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert [j.state for j in window.queue.jobs] == ["failed", "completed"]
+        assert [url.rsplit("/", 1)[-1] for url in calls] == ["one.mp4", "three.mp4"]
+        assert window.queue_table.item(1, 1).text() == "Completato"
+    finally:
+        release.set()
+        window.close()
+        if window.downloader is not None:
+            window.downloader.wait(6000)
+        application.processEvents()
+
+
+def test_cancel_active_starts_next_job(monkeypatch, tmp_path):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    calls = []
+
+    def download(url, destination, progress, cancel_event):
+        calls.append(url)
+        if url.endswith("/one.mp4"):
+            assert cancel_event.wait(5)
+            raise InterruptedError("annullato")
+        return destination
+
+    monkeypatch.setattr(app, "download_file", download)
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName",
+                        lambda parent, caption, suggested: (str(tmp_path / suggested), ""))
+    try:
+        window.show_candidates([MediaCandidate("https://example.test/" + name, "File video")
+                                for name in ("one.mp4", "two.mp4")], app.AnalysisStats())
+        window.download_button.click()
+        window.table.selectRow(1)
+        window.enqueue_button.click()
+        window.cancel_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert [j.state for j in window.queue.jobs] == ["cancelled", "completed"]
+        assert len(calls) == 2
+    finally:
+        window.close()
+        if window.downloader is not None:
+            window.downloader.wait(6000)
+        application.processEvents()
+
+
+def test_close_does_not_start_pending_jobs(monkeypatch, tmp_path):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    calls = []
+
+    def download(url, destination, progress, cancel_event):
+        calls.append(url)
+        assert cancel_event.wait(5)
+        raise InterruptedError("annullato")
+
+    monkeypatch.setattr(app, "download_file", download)
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName",
+                        lambda parent, caption, suggested: (str(tmp_path / suggested), ""))
+    try:
+        window.show_candidates([MediaCandidate("https://example.test/" + name, "File video")
+                                for name in ("one.mp4", "two.mp4")], app.AnalysisStats())
+        window.download_button.click()
+        window.table.selectRow(1)
+        window.enqueue_button.click()
+        window.close()
+        wait_until(application, lambda: window.queue.active is None)
+        assert [j.state for j in window.queue.jobs] == ["cancelled", "cancelled"]
+        assert len(calls) == 1
+    finally:
+        window.close()
+        if window.downloader is not None:
+            window.downloader.wait(6000)
+        application.processEvents()
