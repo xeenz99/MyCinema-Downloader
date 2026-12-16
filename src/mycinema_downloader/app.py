@@ -28,10 +28,11 @@ class _AnalyzeWorker(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, url: str, extended: bool = False):
+    def __init__(self, url: str, extended: bool = False, external_embeds: bool = False):
         super().__init__()
         self.url = url
         self.extended = extended
+        self.external_embeds = external_embeds
         self.cancel_event = threading.Event()
 
     def cancel(self):
@@ -40,7 +41,8 @@ class _AnalyzeWorker(QThread):
     def run(self):
         try:
             stats = AnalysisStats()
-            candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats, cancel_event=self.cancel_event)
+            candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats,
+                                     cancel_event=self.cancel_event, external_embeds=self.external_embeds)
             check_cancelled(self.cancel_event)
             if self.extended and stats.script_pages:
                 try:
@@ -139,6 +141,9 @@ class MainWindow(QMainWindow):
         self.extended_search = QCheckBox("Cerca anche negli script esterni (HTTPS, sperimentale)")
         self.extended_search.setToolTip("Legge riferimenti espliciti negli script della stessa origine; non esegue JavaScript. Può richiedere più tempo.")
         layout.addWidget(self.extended_search)
+        self.external_players = QCheckBox("Analizza anche i player incorporati su altri domini")
+        self.external_players.setToolTip("Legge gli iframe pubblici esplicitamente incorporati, entro i limiti di ricerca. Non esegue JavaScript e non segue link esterni generici.")
+        layout.addWidget(self.external_players)
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Tipo", "Indirizzo", "Dimensione"])
@@ -230,6 +235,7 @@ class MainWindow(QMainWindow):
         can_add = not (self._closing or analyzing) and selected and len(self.queue.jobs) < MAX_JOBS
         self.analyze_button.setEnabled(idle)
         self.extended_search.setEnabled(idle)
+        self.external_players.setEnabled(idle)
         self.download_button.setEnabled(idle and can_add)
         self.enqueue_button.setEnabled(can_add)
         can_cancel_analysis = analyzing and not self.analyzer.cancel_event.is_set()
@@ -292,7 +298,7 @@ class MainWindow(QMainWindow):
         self.status.setText("Analisi in corso…")
         self.extended_search.setEnabled(False)
         self.quality.setEnabled(False)
-        self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked())
+        self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked(), self.external_players.isChecked())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
         self.analyzer.cancelled.connect(self.analysis_cancelled)

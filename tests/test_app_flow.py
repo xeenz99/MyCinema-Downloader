@@ -427,3 +427,26 @@ def test_hls_audio_requires_selected_ffmpeg(monkeypatch):
         assert window.queue.jobs == ()
     finally:
         window.close()
+
+
+def test_external_player_option_reaches_analyzer(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    options = []
+    def analyze(url, **kwargs):
+        options.append(kwargs["external_embeds"])
+        return []
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    try:
+        assert not window.external_players.isChecked()
+        window.external_players.setChecked(True)
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert options == [True]
+        assert window.external_players.isEnabled()
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
