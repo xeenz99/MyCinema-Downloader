@@ -435,3 +435,30 @@ def test_analysis_cancellation_after_read_stops_crawl(monkeypatch):
         analyzer.analyze_url("https://site.example/watch", max_pages=5, stats=stats, cancel_event=cancel)
     assert len(calls) == 1
     assert stats.failed == 0
+
+
+@pytest.mark.parametrize("html,expected", [
+    ('<script type="application/ld+json">{"@type":"VideoObject","contentUrl":"https://cdn.example/asset/42","encodingFormat":"video/mp4","embedUrl":"https://cdn.example/player"}</script>',
+     [("https://cdn.example/asset/42", "File video", "video/mp4")]),
+    ('<script type="application/ld+json">{"@graph":[{"@type":["Thing","VideoObject"],"contentUrl":"/asset/7"}]}</script>',
+     [("https://site.example/asset/7", "File video", "")]),
+    ('<video><source src="/manifest" type="application/vnd.apple.mpegurl"></video>',
+     [("https://site.example/manifest", "HLS", "application/vnd.apple.mpegurl")]),
+    ('<script type="application/json">{"sources":[{"file":"/stream","type":"application/dash+xml"}]}</script>',
+     [("https://site.example/stream", "DASH", "application/dash+xml")]),
+    ('<link rel="preload" href="/stream" type="video/webm"><object data="/video" type="video/mp4"></object>',
+     [("https://site.example/stream", "File video", "video/webm"), ("https://site.example/video", "File video", "video/mp4")]),
+    ('<script type="application/json">{"api":"/api","src":"/image","type":"image/png"}</script>',
+     []),
+    ('<script type="application/ld+json">{"@type":"VideoObject","embedUrl":"/player","thumbnailUrl":"/poster.jpg"}</script>',
+     []),
+])
+def test_structured_media_discovery(monkeypatch, html, expected):
+    class Response(FakeResponse):
+        def read(self, size=-1):
+            return html.encode()
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: type("Opener", (), {
+        "open": lambda self, request, timeout=0: Response()
+    })())
+    assert [(item.url, item.kind, item.content_type) for item in analyzer.analyze_url("https://site.example/watch")] == expected
