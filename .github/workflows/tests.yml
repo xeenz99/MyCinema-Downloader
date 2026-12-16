@@ -75,6 +75,8 @@ jobs:
         run: |
           Copy-Item README.md dist/MyCinema-Downloader/README.md
           Copy-Item docs/COLLAUDO_ALPHA.md dist/MyCinema-Downloader/COLLAUDO_ALPHA.md
+          Copy-Item docs/COLLAUDO_SANDBOX.md dist/MyCinema-Downloader/COLLAUDO_SANDBOX.md
+          Copy-Item scripts/browser-offline.wsb dist/MyCinema-Downloader/browser-offline.wsb
           Compress-Archive -Path dist/MyCinema-Downloader -DestinationPath MyCinema-Downloader-Windows-Alpha.zip -Force
           $hash = (Get-FileHash MyCinema-Downloader-Windows-Alpha.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  MyCinema-Downloader-Windows-Alpha.zip" | Set-Content -Encoding ascii MyCinema-Downloader-Windows-Alpha.zip.sha256
