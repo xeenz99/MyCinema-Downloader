@@ -33,3 +33,45 @@ jobs:
           python -m pip install -e ".[dev]"
       - name: Run tests
         run: python -m pytest
+
+  windows-package:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -e ".[packaging]"
+      - name: Build portable Windows application
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name MyCinema-Downloader scripts/windows_entry.py
+      - name: Smoke test packaged application
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $exe = Join-Path $PWD "dist/MyCinema-Downloader/MyCinema-Downloader.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "Avvio eseguibile: timeout"
+          }
+          if ($process.ExitCode -ne 0) { throw "Avvio eseguibile: codice $($process.ExitCode)" }
+      - name: Create portable ZIP and checksum
+        shell: pwsh
+        run: |
+          Copy-Item README.md dist/MyCinema-Downloader/README.md
+          Copy-Item docs/COLLAUDO_ALPHA.md dist/MyCinema-Downloader/COLLAUDO_ALPHA.md
+          Compress-Archive -Path dist/MyCinema-Downloader -DestinationPath MyCinema-Downloader-Windows-Alpha.zip -Force
+          $hash = (Get-FileHash MyCinema-Downloader-Windows-Alpha.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  MyCinema-Downloader-Windows-Alpha.zip" | Set-Content -Encoding ascii MyCinema-Downloader-Windows-Alpha.zip.sha256
+      - name: Upload verified Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyCinema-Downloader-Windows-Alpha
+          path: |
+            MyCinema-Downloader-Windows-Alpha.zip
+            MyCinema-Downloader-Windows-Alpha.zip.sha256
+          if-no-files-found: error
