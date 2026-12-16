@@ -437,6 +437,9 @@ def main() -> int:
     if sys.argv[1:] == ["--browser-check"]:
         from .browser_probe import main as browser_main
         return browser_main()
+    if sys.argv[1:] == ["--sandbox-check"]:
+        from .sandbox_check import main as sandbox_main
+        return sandbox_main()
     application = QApplication.instance() or QApplication(sys.argv)
     window = MainWindow()
     window.show()
