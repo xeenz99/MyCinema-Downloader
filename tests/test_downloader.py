@@ -81,3 +81,27 @@ def test_download_reports_progress(tmp_path, monkeypatch):
     )
 
     assert updates == [(3, 6), (6, 6)]
+
+def test_incomplete_download_never_publishes_file(tmp_path, monkeypatch):
+    response = FakeResponse([b"abc", b""])
+    monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
+    target = tmp_path / "incomplete.mp4"
+    with pytest.raises(ValueError, match="incompleto"):
+        downloader.download_file("https://media.example/video", target)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_existing_download_and_foreign_partial_are_preserved(tmp_path, monkeypatch):
+    response = FakeResponse([b"abc", b"def", b""])
+    monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
+    target = tmp_path / "existing.mp4"
+    target.write_bytes(b"old")
+    foreign = tmp_path / "existing.mp4.part"
+    foreign.write_bytes(b"foreign")
+    with pytest.raises(FileExistsError):
+        downloader.download_file("https://media.example/video", target)
+    assert target.read_bytes() == b"old"
+    assert foreign.read_bytes() == b"foreign"
+    assert set(tmp_path.iterdir()) == {target, foreign}

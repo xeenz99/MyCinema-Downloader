@@ -1,13 +1,13 @@
 """Safe downloader for unencrypted, finite HLS VOD playlists."""
 from __future__ import annotations
 
-import os
 import re
 import threading
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .file_output import atomic_download
 from .secure_http import safe_opener
 from .security import validate_public_http_url
 
@@ -156,41 +156,29 @@ def download_hls(url: str, destination: str | Path, progress=None,
             raise UnsupportedHLSError("Playlist master HLS annidata: non supportata.")
     segment_urls, _ = _resolve_media_playlist(playlist, final_url)
     target = Path(destination)
-    if not target.name or target.name in {".", ".."}:
-        raise ValueError("Nome file di destinazione non valido.")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".part")
     received = 0
-    try:
-        with temporary.open("wb") as output:
-            for segment_url in segment_urls:
-                if cancel_event and cancel_event.is_set():
-                    raise InterruptedError("Download annullato.")
-                segment_size = 0
-                with _open(segment_url, timeout) as response:
-                    validate_public_http_url(response.geturl())
-                    while True:
-                        if cancel_event and cancel_event.is_set():
-                            raise InterruptedError("Download annullato.")
-                        chunk = response.read(256 * 1024)
-                        if not chunk:
-                            break
-                        segment_size += len(chunk)
-                        if segment_size > MAX_SEGMENT_BYTES:
-                            raise UnsupportedHLSError("Un segmento supera il limite consentito.")
-                        if received + len(chunk) > MAX_TOTAL_BYTES:
-                            raise UnsupportedHLSError("Il download supera il limite totale consentito.")
-                        output.write(chunk)
-                        received += len(chunk)
-                        if progress:
-                            progress(received, None)
-            output.flush()
-            os.fsync(output.fileno())
-        temporary.replace(target)
-        return target
-    except Exception:
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    with atomic_download(target, cancel_event) as output:
+        for segment_url in segment_urls:
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Download annullato.")
+            segment_size = 0
+            with _open(segment_url, timeout) as response:
+                validate_public_http_url(response.geturl())
+                while True:
+                    if cancel_event and cancel_event.is_set():
+                        raise InterruptedError("Download annullato.")
+                    chunk = response.read(256 * 1024)
+                    if not chunk:
+                        break
+                    segment_size += len(chunk)
+                    if segment_size > MAX_SEGMENT_BYTES:
+                        raise UnsupportedHLSError("Un segmento supera il limite consentito.")
+                    if received + len(chunk) > MAX_TOTAL_BYTES:
+                        raise UnsupportedHLSError("Il download supera il limite totale consentito.")
+                    output.write(chunk)
+                    received += len(chunk)
+                    if progress:
+                        progress(received, None)
+        if received == 0:
+            raise ValueError("Download incompleto: nessun dato ricevuto.")
+    return target
