@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from http.client import HTTPException
-from pathlib import Path
 
 from PySide6.QtCore import QProcess, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -18,6 +18,7 @@ from .downloader import download_file
 from .dash import download_dash
 from .hls import download_hls
 from .script_discovery import discover_external_scripts
+from .filenames import suggested_filename
 
 
 class _AnalyzeWorker(QThread):
@@ -49,14 +50,16 @@ class _AnalyzeWorker(QThread):
 
 
 class _DownloadWorker(QThread):
-    progress = Signal(int)
+    progress = Signal(object, object)
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, url: str, target: str, kind: str = "File video"):
+    def __init__(self, url: str, target: str, kind: str = "File video", max_height: int | None = None):
         super().__init__()
         self.url, self.target, self.kind = url, target, kind
+        self.max_height = max_height
         self.cancel_event = threading.Event()
+        self._last_progress = None
 
     def cancel(self):
         self.cancel_event.set()
@@ -64,15 +67,19 @@ class _DownloadWorker(QThread):
     def run(self):
         try:
             download = {"HLS": download_hls, "DASH": download_dash}.get(self.kind, download_file)
+            options = {"max_height": self.max_height} if self.kind == "HLS" else {}
             path = download(
-                self.url, self.target, self._progress, self.cancel_event
+                self.url, self.target, self._progress, self.cancel_event, **options
             )
             self.completed.emit(str(path))
         except Exception as exc:
             self.failed.emit(str(exc))
 
     def _progress(self, received: int, total: int | None):
-        self.progress.emit(int(received * 100 / total) if total else 0)
+        now = time.monotonic()
+        if self._last_progress is None or now - self._last_progress >= 0.15 or (total and received >= total):
+            self._last_progress = now
+            self.progress.emit(received, total)
 
 
 class MainWindow(QMainWindow):
@@ -121,6 +128,13 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("Annulla")
         self.cancel_button.clicked.connect(self.cancel_download)
         self.cancel_button.setEnabled(False)
+        self.quality = QComboBox()
+        for label, height in [("Automatica", None), ("Fino a 2160p", 2160), ("Fino a 1080p", 1080), ("Fino a 720p", 720), ("Fino a 480p", 480), ("Fino a 360p", 360)]:
+            self.quality.addItem(label, height)
+        self.quality.setToolTip("Solo playlist master HLS: seleziona la migliore variante entro il limite. Nessuna conversione.")
+        self.quality.setEnabled(False)
+        controls.addWidget(QLabel("Qualità HLS:"))
+        controls.addWidget(self.quality)
         controls.addWidget(self.download_button)
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
@@ -135,8 +149,12 @@ class MainWindow(QMainWindow):
         self.status = QLabel("Pronto. Sono supportati URL pubblici senza login o DRM.")
         self.status.setWordWrap(True)
         self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.download_details = QLabel("")
         layout.addWidget(self.status)
         layout.addWidget(self.progress)
+        layout.addWidget(self.download_details)
         self.setCentralWidget(root)
 
     def _refresh_controls(self):
@@ -150,6 +168,8 @@ class MainWindow(QMainWindow):
         self.extended_search.setEnabled(idle)
         self.download_button.setEnabled(idle and 0 <= self.table.currentRow() < len(self.candidates))
         self.cancel_button.setEnabled(downloading and not self._closing)
+        row = self.table.currentRow()
+        self.quality.setEnabled(idle and 0 <= row < len(self.candidates) and self.candidates[row].kind == "HLS")
 
     def analyze(self):
         if self._closing or (self.analyzer and self.analyzer.isRunning()) or (self.downloader and self.downloader.isRunning()):
@@ -164,6 +184,7 @@ class MainWindow(QMainWindow):
         self.download_button.setEnabled(False)
         self.status.setText("Analisi in corso…")
         self.extended_search.setEnabled(False)
+        self.quality.setEnabled(False)
         self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
@@ -194,16 +215,20 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Selezione", "Seleziona prima un contenuto.")
             return
         item = self.candidates[row]
-        suggested = Path(item.url.split("?", 1)[0]).name or "video.mp4"
-        target, _ = QFileDialog.getSaveFileName(self, "Salva video", suggested)
+        suggested = suggested_filename(item)
+        caption = "Salva video" if not suggested.endswith(".video") else "Salva video (formato del contenitore non ancora identificato)"
+        target, _ = QFileDialog.getSaveFileName(self, caption, suggested)
         if not target:
             return
         self.download_button.setEnabled(False)
         self.analyze_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.progress.setValue(0)
-        self.downloader = _DownloadWorker(item.url, target, item.kind)
-        self.downloader.progress.connect(self.progress.setValue)
+        self.progress.setRange(0, 0)
+        self.download_details.setText("In attesa dei dati…")
+        self.extended_search.setEnabled(False)
+        self.quality.setEnabled(False)
+        self.downloader = _DownloadWorker(item.url, target, item.kind, self.quality.currentData() if item.kind == "HLS" else None)
+        self.downloader.progress.connect(self.update_download_progress)
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)
         self.downloader.finished.connect(self.download_finished)
@@ -215,12 +240,28 @@ class MainWindow(QMainWindow):
             self.downloader.cancel()
             self.status.setText("Annullamento richiesto…")
 
+    def update_download_progress(self, received: int, total: int | None):
+        mib = received / (1024 * 1024)
+        if total is not None and total > 0:
+            self.progress.setRange(0, 100)
+            # Completion is shown only once the temporary file is published.
+            self.progress.setValue(min(99, max(0, received * 100 // total)))
+            self.download_details.setText(f"{mib:.2f} / {total / (1024 * 1024):.2f} MiB ricevuti")
+        else:
+            self.progress.setRange(0, 0)
+            self.download_details.setText(f"{mib:.2f} MiB ricevuti · dimensione totale sconosciuta")
+
     def download_done(self, path: str):
         self.status.setText(f"Download completato: {path}")
+        self.progress.setRange(0, 100)
         self.progress.setValue(100)
+        self.download_details.setText("File salvato.")
 
     def download_error(self, message: str):
         self.status.setText(f"Download non completato: {message}")
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.download_details.setText("Download non completato.")
 
     def download_finished(self):
         self._refresh_controls()

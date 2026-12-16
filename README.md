@@ -14,13 +14,15 @@ Prototipo iniziale. Questa base implementa:
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
+- avanzamento in MiB anche quando la dimensione totale non è nota; il 100% compare soltanto dopo il salvataggio;
+- nomi suggeriti senza query o caratteri non validi per Windows. Per HLS/DASH o file di formato ignoto viene suggerita l’estensione neutra `.video`: si può scegliere quella corretta se nota. Non viene effettuata conversione;
 - rifiuto di risposte HTTP parziali e documenti HTML/JSON/XML dichiarati come tali durante un download diretto (non è una verifica del codec o dell'integrità del contenitore);
 - salvataggio tramite file temporanei esclusivi, senza sovrascrivere file esistenti; i download diretti incompleti non vengono pubblicati;
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;
 - download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList;
 - verifica dei segmenti HLS/DASH contro risposte parziali, vuote, documenti dichiarati o lunghezze incoerenti; limite complessivo di 20 GiB per entrambi. Non costituisce una verifica di integrità del contenitore.
 
-HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. La selezione HLS è automatica e non offre ancora un selettore manuale della qualità. Funzionalità più complesse vengono rifiutate in modo esplicito. La ricerca statica non garantisce il rilevamento su tutti i siti: le pagine dinamiche che non espongono riferimenti video espliciti non sono ancora supportate. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
+HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. La selezione HLS è automatica per impostazione iniziale; per playlist master è possibile impostare una risoluzione massima (2160p, 1080p, 720p, 480p o 360p). Se nessuna variante dichiara una risoluzione compatibile, il download viene rifiutato anziché superare il limite. Le playlist senza varianti richiedono modalità automatica. Non viene effettuata alcuna conversione. Funzionalità più complesse vengono rifiutate in modo esplicito. La ricerca statica non garantisce il rilevamento su tutti i siti: le pagine dinamiche che non espongono riferimenti video espliciti non sono ancora supportate. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
 
 ## Requisiti
 
