@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import sys
 import threading
+from http.client import HTTPException
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+    QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -16,20 +17,32 @@ from .analyzer import AnalysisStats, MediaCandidate, analysis_error_message, ana
 from .downloader import download_file
 from .dash import download_dash
 from .hls import download_hls
+from .script_discovery import discover_external_scripts
 
 
 class _AnalyzeWorker(QThread):
     completed = Signal(object, object)
     failed = Signal(str)
 
-    def __init__(self, url: str):
+    def __init__(self, url: str, extended: bool = False):
         super().__init__()
         self.url = url
+        self.extended = extended
 
     def run(self):
         try:
             stats = AnalysisStats()
             candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats)
+            if self.extended and stats.script_pages:
+                try:
+                    extra = discover_external_scripts(self.url)
+                    known = {candidate.url for candidate in candidates}
+                    candidates.extend(candidate for candidate in extra.candidates if candidate.url not in known)
+                    stats.extended_summary = f" Script esterni analizzati: {extra.inspected}; non analizzati: {extra.skipped}."
+                    if extra.truncated:
+                        stats.extended_summary += " Limite degli script o dei risultati raggiunto."
+                except (OSError, HTTPException, ValueError):
+                    stats.extended_summary = " Ricerca negli script esterni non disponibile per questa pagina."
             self.completed.emit(candidates, stats)
         except Exception as exc:
             self.failed.emit(analysis_error_message(exc))
@@ -89,6 +102,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.url, 1)
         row.addWidget(self.analyze_button)
         layout.addLayout(row)
+        self.extended_search = QCheckBox("Cerca anche negli script esterni (HTTPS, sperimentale)")
+        self.extended_search.setToolTip("Legge riferimenti espliciti negli script della stessa origine; non esegue JavaScript. Può richiedere più tempo.")
+        layout.addWidget(self.extended_search)
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Tipo", "Indirizzo", "Dimensione"])
@@ -131,6 +147,7 @@ class MainWindow(QMainWindow):
         downloading = self.downloader is not None and self.downloader.isRunning()
         idle = not (self._closing or analyzing or downloading)
         self.analyze_button.setEnabled(idle)
+        self.extended_search.setEnabled(idle)
         self.download_button.setEnabled(idle and 0 <= self.table.currentRow() < len(self.candidates))
         self.cancel_button.setEnabled(downloading and not self._closing)
 
@@ -146,7 +163,8 @@ class MainWindow(QMainWindow):
         self.analyze_button.setEnabled(False)
         self.download_button.setEnabled(False)
         self.status.setText("Analisi in corso…")
-        self.analyzer = _AnalyzeWorker(url)
+        self.extended_search.setEnabled(False)
+        self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
         self.analyzer.finished.connect(self._refresh_controls)
@@ -163,7 +181,7 @@ class MainWindow(QMainWindow):
             ))
         if self.candidates:
             self.table.selectRow(0)
-        self.status.setText(analysis_summary(self.candidates, stats))
+        self.status.setText(analysis_summary(self.candidates, stats) + stats.extended_summary)
 
     def show_error(self, message: str):
         self.status.setText(f"Errore: {message}")

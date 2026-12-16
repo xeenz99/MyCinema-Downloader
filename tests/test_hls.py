@@ -15,7 +15,7 @@ class Response:
     def __init__(self, body, url):
         self.body = body
         self.url = url
-        self.headers = Headers({"Content-Type": "application/vnd.apple.mpegurl"})
+        self.headers = Headers({"Content-Type": "application/vnd.apple.mpegurl" if url.endswith(".m3u8") else "application/octet-stream"})
 
     def __enter__(self):
         return self

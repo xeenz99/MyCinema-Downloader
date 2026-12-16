@@ -9,12 +9,14 @@ from urllib.parse import urljoin
 from urllib.request import HTTPRedirectHandler, Request
 
 from .file_output import atomic_download
+from .segment_response import segment_length, verify_segment_length
 from .secure_http import safe_opener
 from .security import validate_public_http_url
 
 MAX_MPD_BYTES = 2 * 1024 * 1024
 MAX_SEGMENTS = 5000
 MAX_SEGMENT_BYTES = 2 * 1024 * 1024 * 1024
+MAX_TOTAL_BYTES = 20 * 1024 * 1024 * 1024
 
 
 class UnsupportedDASHError(ValueError):
@@ -233,6 +235,7 @@ def download_dash(url: str, destination: str | Path, progress=None,
             segment_size = 0
             with _open(segment_url, timeout) as response:
                 validate_public_http_url(response.geturl())
+                expected = segment_length(response, MAX_SEGMENT_BYTES)
                 while True:
                     if cancel_event and cancel_event.is_set():
                         raise InterruptedError("Download annullato.")
@@ -242,10 +245,13 @@ def download_dash(url: str, destination: str | Path, progress=None,
                     segment_size += len(chunk)
                     if segment_size > MAX_SEGMENT_BYTES:
                         raise UnsupportedDASHError("Un segmento supera il limite consentito.")
+                    if received + len(chunk) > MAX_TOTAL_BYTES:
+                        raise UnsupportedDASHError("Il download supera il limite totale consentito.")
                     output.write(chunk)
                     received += len(chunk)
                     if progress:
                         progress(received, None)
+                verify_segment_length(segment_size, expected)
         if received == 0:
             raise ValueError("Download incompleto: nessun dato ricevuto.")
     return target

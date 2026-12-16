@@ -8,6 +8,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .file_output import atomic_download
+from .segment_response import segment_length, verify_segment_length
 from .secure_http import safe_opener
 from .security import validate_public_http_url
 
@@ -164,6 +165,7 @@ def download_hls(url: str, destination: str | Path, progress=None,
             segment_size = 0
             with _open(segment_url, timeout) as response:
                 validate_public_http_url(response.geturl())
+                expected = segment_length(response, MAX_SEGMENT_BYTES)
                 while True:
                     if cancel_event and cancel_event.is_set():
                         raise InterruptedError("Download annullato.")
@@ -179,6 +181,7 @@ def download_hls(url: str, destination: str | Path, progress=None,
                     received += len(chunk)
                     if progress:
                         progress(received, None)
+                verify_segment_length(segment_size, expected)
         if received == 0:
             raise ValueError("Download incompleto: nessun dato ricevuto.")
     return target

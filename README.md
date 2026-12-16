@@ -10,13 +10,15 @@ Prototipo iniziale. Questa base implementa:
 - validazione URL HTTP/HTTPS e protezioni SSRF con DNS pinning;
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici;
 - individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript;
+- ricerca estesa opzionale negli script esterni HTTPS della pagina iniziale, limitata alla stessa origine e senza esecuzione JavaScript;
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
 - rifiuto di risposte HTTP parziali e documenti HTML/JSON/XML dichiarati come tali durante un download diretto (non è una verifica del codec o dell'integrità del contenitore);
 - salvataggio tramite file temporanei esclusivi, senza sovrascrivere file esistenti; i download diretti incompleti non vengono pubblicati;
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;
-- download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.
+- download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList;
+- verifica dei segmenti HLS/DASH contro risposte parziali, vuote, documenti dichiarati o lunghezze incoerenti; limite complessivo di 20 GiB per entrambi. Non costituisce una verifica di integrità del contenitore.
 
 HLS seleziona la variante compatibile con risoluzione e banda più elevate entro i limiti configurati. Sono rifiutate varianti con tracce audio/video/sottotitoli esterne, playlist master annidate, live, cifrate, I-frame e byte-range. DASH supporta MPD statici con un solo Period e una sola rappresentazione video non cifrata. La selezione HLS è automatica e non offre ancora un selettore manuale della qualità. Funzionalità più complesse vengono rifiutate in modo esplicito. La ricerca statica non garantisce il rilevamento su tutti i siti: le pagine dinamiche che non espongono riferimenti video espliciti non sono ancora supportate. Non vengono aggirati DRM, paywall, autenticazioni o altre protezioni tecniche.
 

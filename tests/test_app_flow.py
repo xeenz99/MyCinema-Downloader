@@ -86,3 +86,91 @@ def test_empty_analysis_clears_previous_selection(monkeypatch):
             window.analyzer.wait(6000)
         application.processEvents()
         window.close()
+
+def test_extended_search_merges_results_and_preserves_static_candidates(monkeypatch):
+    from mycinema_downloader.script_discovery import ScriptDiscovery
+
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    first = MediaCandidate("https://example.test/first.mp4", "File video")
+    second = MediaCandidate("https://example.test/second.m3u8", "HLS")
+
+    def analyze(url, **kwargs):
+        kwargs["stats"].script_pages = 1
+        return [first]
+
+    def extended(url):
+        assert url == "https://example.test/page"
+        return ScriptDiscovery((first, second), 1, 0, False)
+
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    monkeypatch.setattr(app, "discover_external_scripts", extended)
+    try:
+        assert not window.extended_search.isChecked()
+        window.extended_search.setChecked(True)
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert window.candidates == [first, second]
+        assert window.table.rowCount() == 2
+        assert "Script esterni analizzati: 1" in window.status.text()
+        assert window.extended_search.isEnabled()
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
+
+
+def test_extended_search_failure_preserves_static_candidates(monkeypatch):
+    from mycinema_downloader.controlled_fetch import ResourceLimitError
+
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    candidate = MediaCandidate("https://example.test/first.mp4", "File video")
+
+    def analyze(url, **kwargs):
+        kwargs["stats"].script_pages = 1
+        return [candidate]
+
+    def extended(url):
+        raise ResourceLimitError("budget")
+
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    monkeypatch.setattr(app, "discover_external_scripts", extended)
+    try:
+        window.extended_search.setChecked(True)
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert window.candidates == [candidate]
+        assert "non disponibile" in window.status.text()
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
+
+
+def test_extended_search_disabled_by_default(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    calls = []
+
+    def analyze(url, **kwargs):
+        kwargs["stats"].script_pages = 1
+        return []
+
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    monkeypatch.setattr(app, "discover_external_scripts", lambda url: calls.append(url))
+    try:
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert not calls
+        assert window.candidates == []
+    finally:
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
+        application.processEvents()
+        window.close()
