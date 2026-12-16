@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import pytest
+
 from mycinema_downloader import analyzer
 
 
 class FakeHeaders(dict):
     def get_content_type(self):
-        return "text/html"
+        return self.get("Content-Type", "text/html").split(";", 1)[0].strip().lower()
 
 
 class FakeResponse:
@@ -343,3 +345,60 @@ def test_error_message_does_not_expose_sensitive_query():
     assert "403" in message
     assert "secret" not in message
     assert "abc" not in message
+
+
+@pytest.mark.parametrize("suffix", ["mp4", "m3u8", "mpd"])
+def test_html_response_with_media_suffix_is_inspected(monkeypatch, suffix):
+    url = "https://site.example/page." + suffix
+
+    class Response(FakeResponse):
+        headers = FakeHeaders({"Content-Type": "text/html"})
+
+        def geturl(self):
+            return url
+
+        def read(self, size=-1):
+            return b'<video src="/real.mp4"></video>'
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: type("Opener", (), {
+        "open": lambda self, request, timeout=0: Response()
+    })())
+    assert [item.url for item in analyzer.analyze_url(url)] == ["https://site.example/real.mp4"]
+
+
+@pytest.mark.parametrize("name,mime,expected", [
+    ("fake.mp4", "application/json", None),
+    ("fake.m3u8", "text/plain", None),
+    ("fake.mpd", "application/xml", None),
+    ("fake.mp4", "image/png", None),
+    ("stream", "audio/x-mpegurl", "HLS"),
+    ("stream.mp4", "application/dash+xml", "DASH"),
+    ("stream.m3u8", "video/mp4", "File video"),
+    ("stream", "video/webm", "File video"),
+    ("movie.ts", "application/octet-stream", "File video"),
+    ("movie.mpd", "application/octet-stream", "DASH"),
+    ("movie.mp4", None, "File video"),
+])
+def test_response_type_takes_precedence_over_filename(monkeypatch, name, mime, expected):
+    url = "https://site.example/" + name
+
+    class Headers(FakeHeaders):
+        def get_content_type(self):
+            return mime or "text/plain"
+
+    class Response(FakeResponse):
+        headers = Headers({"Content-Type": mime} if mime else {})
+
+        def geturl(self):
+            return url
+
+        def read(self, size=-1):
+            raise AssertionError("non-HTML body should not be read")
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: type("Opener", (), {
+        "open": lambda self, request, timeout=0: Response()
+    })())
+    results = analyzer.analyze_url(url)
+    assert [item.kind for item in results] == ([expected] if expected else [])
