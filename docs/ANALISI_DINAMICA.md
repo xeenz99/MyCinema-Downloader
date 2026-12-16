@@ -5,3 +5,15 @@ Obiettivo: riconoscere video propri o esplicitamente autorizzati su pagine che c
 Il browser non deve ereditare cookie, profilo utente, password o dati di MyCinema. Deve essere isolato e temporaneo. Prima di abilitare la navigazione dinamica occorre verificare il blocco effettivo delle connessioni a rete privata, loopback, file locali, protocolli non consentiti e redirect non validi, inclusi DNS rebinding, richieste secondarie e iframe. Una semplice intercettazione degli URL non garantisce il DNS pinning del socket del browser. Se il requisito non è verificato, la modalità rimane disabilitata.
 
 Prove previste: pagine sintetiche e contenuti con licenza esplicita, DOM generato da JavaScript, nessun accesso alla rete privata, scadenza temporale e annullamento, memoria limitata, deduplicazione, comportamento in assenza di risultati, blocco contenuti protetti. La suite e il collaudo del pacchetto Windows devono passare prima della prossima Alpha.
+
+## Prototipo sperimentale 1
+
+La prova in `tests/fixtures/browser_probe.py` usa una pagina sintetica fissa e un profilo Qt WebEngine temporaneo. Verifica che JavaScript crei un elemento video nel DOM e che una richiesta immagine HTTPS venga bloccata. Non accetta URL dall'utente, non carica siti esterni e non è collegata all'interfaccia o al downloader. Non dimostra l'isolamento completo di codice JavaScript non attendibile; la navigazione dinamica rimane disabilitata. La prova gira in un processo separato con timeout, senza disattivare la sandbox Chromium.
+
+## Prototipo di verifica Windows (fase 1)
+
+`scripts/probe_browser.py` esegue soltanto una pagina sintetica incorporata, in un processo separato con timeout, profilo non persistente, richieste bloccate e impostazioni restrittive. Il test tenta di raggiungere un server HTTP di prova su loopback e controlla che non riceva richieste, oltre a verificare la creazione di un elemento DOM mediante JavaScript. Il test effettivo è Windows-only; la suite ordinaria resta attiva anche su Ubuntu. Non costituisce una prova completa di isolamento a livello di sistema operativo, DNS, WebRTC o altri canali. Non viene invocato dall'applicazione e non accetta URL o HTML esterni. Nessun supporto dinamico è dichiarato finché i requisiti precedenti non saranno verificati.
+
+## Consolidamento
+
+Le due verifiche sono complementari: fixture JavaScript e richiesta HTTPS intercettata sui quattro ambienti, più server loopback di controllo su Windows. Entrambe restano prove sperimentali, non funzionalità dell'applicazione. L'assenza di richieste al server di test non prova l'isolamento completo del browser. Nessuna navigazione esterna abilitata.
