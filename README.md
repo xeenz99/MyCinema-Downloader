@@ -13,6 +13,7 @@ Prototipo iniziale. Questa base implementa:
 - ricerca estesa opzionale negli script esterni HTTPS della pagina iniziale, limitata alla stessa origine e senza esecuzione JavaScript;
 - prototipo interno di raccolta HTML/script in memoria per una futura riproduzione offline isolata; non esegue ancora contenuti esterni;
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
+- annullamento cooperativo dell'analisi statica e degli script esterni, anche alla chiusura: interrompe le richieste successive, ma attende il ritorno delle operazioni DNS/HTTP già in corso; i risultati parziali dell'analisi annullata non vengono mostrati;
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
 - coda sequenziale in memoria fino a 100 elementi, aggiunta dai risultati correnti, stato individuale, rimozione dei non attivi e annullamento del download attivo; nessuna persistenza o esecuzione parallela;

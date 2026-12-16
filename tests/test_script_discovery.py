@@ -71,3 +71,18 @@ def test_non_html_initial_response_is_rejected(monkeypatch):
     monkeypatch.setattr(sd, "ControlledFetcher", Mock(return_value=fetcher))
     with pytest.raises(ResourceLimitError):
         sd.discover_external_scripts(PAGE)
+
+
+def test_external_script_cancellation_stops_before_next_fetch(monkeypatch):
+    from threading import Event
+    cancel = Event()
+    fetcher = setup_fetcher(monkeypatch, '<script src="/one.js"></script><script src="/two.js"></script>', {})
+    def fetch(url):
+        if url == PAGE:
+            return Resource(PAGE, "text/html", b'<script src="/one.js"></script><script src="/two.js"></script>')
+        cancel.set()
+        return Resource(url, "text/javascript", b'"/movie.mp4"')
+    fetcher.fetch.side_effect = fetch
+    with pytest.raises(InterruptedError):
+        sd.discover_external_scripts(PAGE, cancel_event=cancel)
+    assert [c.args[0] for c in fetcher.fetch.call_args_list] == [PAGE, "https://example.com/one.js"]

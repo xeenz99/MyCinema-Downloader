@@ -99,7 +99,7 @@ def test_extended_search_merges_results_and_preserves_static_candidates(monkeypa
         kwargs["stats"].script_pages = 1
         return [first]
 
-    def extended(url):
+    def extended(url, **kwargs):
         assert url == "https://example.test/page"
         return ScriptDiscovery((first, second), 1, 0, False)
 
@@ -133,7 +133,7 @@ def test_extended_search_failure_preserves_static_candidates(monkeypatch):
         kwargs["stats"].script_pages = 1
         return [candidate]
 
-    def extended(url):
+    def extended(url, **kwargs):
         raise ResourceLimitError("budget")
 
     monkeypatch.setattr(app, "analyze_url", analyze)
@@ -162,7 +162,7 @@ def test_extended_search_disabled_by_default(monkeypatch):
         return []
 
     monkeypatch.setattr(app, "analyze_url", analyze)
-    monkeypatch.setattr(app, "discover_external_scripts", lambda url: calls.append(url))
+    monkeypatch.setattr(app, "discover_external_scripts", lambda url, **kwargs: calls.append(url))
     try:
         window.url.setText("https://example.test/page")
         window.analyze_button.click()
@@ -345,4 +345,29 @@ def test_close_does_not_start_pending_jobs(monkeypatch, tmp_path):
         window.close()
         if window.downloader is not None:
             window.downloader.wait(6000)
+        application.processEvents()
+
+
+def test_cancel_analysis_restores_controls_and_discards_late_results(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+
+    def analyze(url, **kwargs):
+        assert kwargs["cancel_event"].wait(5)
+        return [MediaCandidate("https://example.test/late.mp4", "File video")]
+
+    monkeypatch.setattr(app, "analyze_url", analyze)
+    try:
+        window.url.setText("https://example.test/page")
+        window.analyze_button.click()
+        assert window.cancel_button.isEnabled()
+        window.cancel_button.click()
+        wait_until(application, lambda: window.analyze_button.isEnabled())
+        assert not window.cancel_button.isEnabled()
+        assert window.candidates == []
+        assert "annullata" in window.status.text()
+    finally:
+        window.close()
+        if window.analyzer is not None:
+            window.analyzer.wait(6000)
         application.processEvents()
