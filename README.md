@@ -13,6 +13,7 @@ Prototipo iniziale. Questa base implementa:
 - ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;
+- rifiuto di risposte HTTP parziali e documenti HTML/JSON/XML dichiarati come tali durante un download diretto (non è una verifica del codec o dell'integrità del contenitore);
 - salvataggio tramite file temporanei esclusivi, senza sovrascrivere file esistenti; i download diretti incompleti non vengono pubblicati;
 - download HLS VOD non cifrati, anche da playlist master con selezione automatica di una variante;
 - download di MPD DASH statici non cifrati con singola rappresentazione video, SegmentTemplate o SegmentList.

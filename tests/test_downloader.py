@@ -105,3 +105,27 @@ def test_existing_download_and_foreign_partial_are_preserved(tmp_path, monkeypat
     assert target.read_bytes() == b"old"
     assert foreign.read_bytes() == b"foreign"
     assert set(tmp_path.iterdir()) == {target, foreign}
+
+@pytest.mark.parametrize("mime", ["text/html", "application/json", "application/problem+json",
+                                  "application/xhtml+xml", "application/dash+xml"])
+def test_direct_download_rejects_non_video_document(tmp_path, monkeypatch, mime):
+    response = FakeResponse([b"abc", b"def", b""])
+    response.headers.get_content_type = lambda: mime
+    monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
+    with pytest.raises(ValueError, match="non ha restituito"):
+        downloader.download_file("https://media.example/video", tmp_path / "video.mp4")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("status, content_range", [(206, None), (200, "bytes 0-5/100")])
+def test_direct_download_rejects_partial_response(tmp_path, monkeypatch, status, content_range):
+    response = FakeResponse([b"abc", b"def", b""])
+    response.status = status
+    if content_range is not None:
+        response.headers["Content-Range"] = content_range
+    monkeypatch.setattr(downloader, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(downloader, "safe_opener", lambda *args: FakeOpener(response))
+    with pytest.raises(ValueError, match="parte del file"):
+        downloader.download_file("https://media.example/video", tmp_path / "video.mp4")
+    assert list(tmp_path.iterdir()) == []
