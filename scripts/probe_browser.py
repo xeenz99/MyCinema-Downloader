@@ -67,7 +67,10 @@ def main() -> int:
 
     def verify():
         page.runJavaScript(
-            'Boolean(document.querySelector("video[data-probe=ready]"))',
+            'Boolean(document.querySelector("video[data-probe=ready]") '
+            '&& document.body.dataset.image === "blocked" '
+            '&& document.body.dataset.fetch === "blocked" '
+            '&& document.querySelector("iframe[data-probe=attempted]"))',
             lambda value: finish(value is True),
         )
 
@@ -75,22 +78,31 @@ def main() -> int:
         if not ok:
             finish(False)
             return
-        QTimer.singleShot(800, verify)
+        QTimer.singleShot(1500, verify)
 
     page.loadFinished.connect(loaded)
     page.renderProcessTerminated.connect(lambda *_: finish(False))
     QTimer.singleShot(15000, lambda: finish(False))
-    # No external scripts and no media URL. The loopback image is a negative test.
+    # Fixed local-only negative tests for image, fetch and frame requests.
     html = """<!doctype html><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; img-src http://127.0.0.1:*">
+      content="default-src 'none'; script-src 'unsafe-inline'; img-src http://127.0.0.1:*; connect-src http://127.0.0.1:*; frame-src http://127.0.0.1:*">
     <body><script>
     const video = document.createElement('video');
     video.setAttribute('data-probe', 'ready');
     document.body.appendChild(video);
     const image = new Image();
-    image.src = 'http://127.0.0.1:PORT/blocked';
+    image.onerror = () => { document.body.dataset.image = 'blocked'; };
+    image.onload = () => { document.body.dataset.image = 'loaded'; };
+    image.src = 'http://127.0.0.1:PORT/image';
     document.body.appendChild(image);
+    fetch('http://127.0.0.1:PORT/fetch', {mode: 'no-cors'})
+      .then(() => { document.body.dataset.fetch = 'loaded'; })
+      .catch(() => { document.body.dataset.fetch = 'blocked'; });
+    const frame = document.createElement('iframe');
+    frame.dataset.probe = 'attempted';
+    frame.src = 'http://127.0.0.1:PORT/frame';
+    document.body.appendChild(frame);
     </script></body>""".replace("PORT", str(port))
     QTimer.singleShot(0, lambda: page.setHtml(html))
     try:

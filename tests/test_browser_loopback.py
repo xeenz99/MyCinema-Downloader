@@ -1,16 +1,14 @@
-"""Windows-only runtime test of the experimental browser, not a network sandbox proof."""
+"""Cross-platform local negative test of the browser; not a network sandbox proof."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import subprocess
 import sys
 import threading
+from urllib.request import build_opener, ProxyHandler
 
-import pytest
 
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Initial WebEngine probe targets the Windows application")
-def test_windows_browser_creates_dom_without_reaching_loopback():
+def test_browser_creates_dom_without_reaching_loopback():
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -28,6 +26,12 @@ def test_windows_browser_creates_dom_without_reaching_loopback():
     env.pop("QTWEBENGINE_DISABLE_SANDBOX", None)
     script = Path(__file__).resolve().parents[1] / "scripts" / "probe_browser.py"
     try:
+        # Positive control: the test server is genuinely reachable, with no proxy.
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{server.server_port}/control", timeout=5) as response:
+            assert response.status == 204
+        assert calls == ["/control"]
+        calls.clear()
         process = subprocess.run(
             [sys.executable, str(script), str(server.server_port)],
             env=env, capture_output=True, text=True, timeout=40,
