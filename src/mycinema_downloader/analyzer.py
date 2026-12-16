@@ -4,8 +4,11 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from http.client import HTTPException
 import re
+from typing import Callable
 from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, Request
 
 from .secure_http import safe_opener
@@ -122,14 +125,17 @@ def analyze_url(
     timeout: int = 12,
     max_pages: int = 1,
     max_depth: int = _DEPTH_LIMIT,
+    on_warning: Callable[[str], None] | None = None,
 ) -> list[MediaCandidate]:
     """Find explicit media references, optionally crawling a bounded same-origin set of pages.
 
     Page scripts are never executed; explicit media URLs in inline player
     configuration may be extracted. Crawling remains same-origin and every
-    requested URL/redirect is validated before network access.
+    requested URL/redirect is validated before network access. A failure on
+    a secondary page preserves other results and optionally reports a warning.
+    The initial URL still raises an error if it cannot be inspected.
     """
-    first_url = validate_public_http_url(url)
+    first_url = urldefrag(validate_public_http_url(url))[0]
     page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
     depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
     pending = deque([(first_url, 0)])
@@ -144,52 +150,58 @@ def analyze_url(
         if page_url in visited:
             continue
         visited.add(page_url)
-        safe_url = validate_public_http_url(page_url)
-        request = Request(
-            safe_url,
-            headers={"User-Agent": "MyCinemaDownloader/0.1", "Range": "bytes=0-4095"},
-        )
-        with opener.open(request, timeout=timeout) as response:
-            final_url = validate_public_http_url(response.geturl())
-            content_type = response.headers.get_content_type().lower()
-            length_header = response.headers.get("Content-Length")
-            size = int(length_header) if length_header and length_header.isdigit() else None
-            path = urlsplit(final_url).path.lower()
-
-            if path.endswith(".m3u8") or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
-                media = [MediaCandidate(final_url, "HLS", content_type, size)]
-            elif path.endswith(".mpd") or content_type == "application/dash+xml":
-                media = [MediaCandidate(final_url, "DASH", content_type, size)]
-            elif path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
-                media = [MediaCandidate(final_url, "File video", content_type, size)]
-            elif content_type in {"text/html", "application/xhtml+xml"}:
-                body = response.read(_MAX_HTML_BYTES).decode("utf-8", errors="replace")
-                parser = _MediaHTMLParser()
-                parser.feed(body)
-                media = []
-                for item in parser.urls + _embedded_media_urls(parser.script_chunks):
-                    try:
-                        absolute = validate_public_http_url(urljoin(final_url, item))
-                    except ValueError:
-                        continue
-                    media.append(MediaCandidate(absolute, _kind_for_url(absolute)))
-                if depth < depth_budget and _same_origin(first_url, final_url):
-                    for link in parser.page_links:
+        try:
+            safe_url = validate_public_http_url(page_url)
+            request = Request(
+                safe_url,
+                headers={"User-Agent": "MyCinemaDownloader/0.1", "Range": "bytes=0-4095"},
+            )
+            with opener.open(request, timeout=timeout) as response:
+                final_url = validate_public_http_url(response.geturl())
+                content_type = response.headers.get_content_type().lower()
+                length_header = response.headers.get("Content-Length")
+                size = int(length_header) if length_header and length_header.isdigit() else None
+                path = urlsplit(final_url).path.lower()
+    
+                if path.endswith(".m3u8") or content_type in {"application/vnd.apple.mpegurl", "application/x-mpegurl"}:
+                    media = [MediaCandidate(final_url, "HLS", content_type, size)]
+                elif path.endswith(".mpd") or content_type == "application/dash+xml":
+                    media = [MediaCandidate(final_url, "DASH", content_type, size)]
+                elif path.endswith((".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi")) or content_type.startswith("video/"):
+                    media = [MediaCandidate(final_url, "File video", content_type, size)]
+                elif content_type in {"text/html", "application/xhtml+xml"}:
+                    body = response.read(_MAX_HTML_BYTES).decode("utf-8", errors="replace")
+                    parser = _MediaHTMLParser()
+                    parser.feed(body)
+                    media = []
+                    for item in parser.urls + _embedded_media_urls(parser.script_chunks):
                         try:
-                            absolute = urldefrag(urljoin(final_url, link))[0]
-                            if absolute in visited or not _same_origin(first_url, absolute):
-                                continue
-                            absolute = validate_public_http_url(absolute)
+                            absolute = validate_public_http_url(urljoin(final_url, item))
                         except ValueError:
                             continue
-                        if absolute not in visited:
-                            pending.append((absolute, depth + 1))
-            else:
-                media = []
-
-            for item in media:
-                if item.url not in seen_media:
-                    seen_media.add(item.url)
-                    found.append(item)
+                        media.append(MediaCandidate(absolute, _kind_for_url(absolute)))
+                    if depth < depth_budget and _same_origin(first_url, final_url):
+                        for link in parser.page_links:
+                            try:
+                                absolute = urldefrag(urljoin(final_url, link))[0]
+                                if absolute in visited or not _same_origin(first_url, absolute):
+                                    continue
+                                absolute = validate_public_http_url(absolute)
+                            except ValueError:
+                                continue
+                            if absolute not in visited:
+                                pending.append((absolute, depth + 1))
+                else:
+                    media = []
+    
+                for item in media:
+                    if item.url not in seen_media:
+                        seen_media.add(item.url)
+                        found.append(item)
+        except (URLError, OSError, HTTPException, ValueError):
+            if depth == 0:
+                raise
+            if on_warning is not None:
+                on_warning("Una pagina secondaria non è raggiungibile o non è valida.")
 
     return found
