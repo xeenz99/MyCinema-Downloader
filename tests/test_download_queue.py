@@ -80,3 +80,31 @@ def test_queue_limit_and_invalid_state(tmp_path, monkeypatch):
         queue.finish(first.id, "completed")
     queue.remove(first.id)
     assert queue.start_next() is None
+
+
+def test_queue_reserves_possible_mux_destination(tmp_path):
+    queue = dq.DownloadQueue()
+    exe = tmp_path / "ffmpeg.exe"
+    exe.touch()
+    first = queue.add("https://example.test/master.m3u8", str(tmp_path / "movie.video"),
+                      "HLS", 720, ffmpeg=str(exe))
+    assert first.ffmpeg == str(exe)
+    assert first.max_height == 720
+    with pytest.raises(ValueError, match="già presente"):
+        add(queue, tmp_path, "movie.mkv")
+    assert queue.start_next().ffmpeg == str(exe)
+
+
+def test_queue_rejects_bad_mux_options(tmp_path):
+    queue = dq.DownloadQueue()
+    exe = tmp_path / "ffmpeg.exe"
+    exe.touch()
+    with pytest.raises(ValueError, match="FFmpeg"):
+        queue.add("https://example.test/master.m3u8", str(tmp_path / "movie.video"),
+                  "HLS", ffmpeg="ffmpeg")
+    with pytest.raises(ValueError, match="formato automatico"):
+        queue.add("https://example.test/master.m3u8", str(tmp_path / "movie.mp4"),
+                  "HLS", ffmpeg=str(exe))
+    direct = queue.add("https://example.test/movie.mp4", str(tmp_path / "movie.mp4"),
+                       "File video", ffmpeg=str(exe))
+    assert direct.ffmpeg is None

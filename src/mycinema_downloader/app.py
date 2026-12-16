@@ -70,10 +70,12 @@ class _DownloadWorker(QThread):
     completed = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, url: str, target: str, kind: str = "File video", max_height: int | None = None):
+    def __init__(self, url: str, target: str, kind: str = "File video", max_height: int | None = None,
+                 ffmpeg: str | None = None):
         super().__init__()
         self.url, self.target, self.kind = url, target, kind
         self.max_height = max_height
+        self.ffmpeg = ffmpeg
         self.cancel_event = threading.Event()
         self._last_progress = None
         self.outcome = ("failed", "Worker terminato senza esito.")
@@ -85,6 +87,8 @@ class _DownloadWorker(QThread):
         try:
             download = {"HLS": download_hls, "DASH": download_dash}.get(self.kind, download_file)
             options = {"max_height": self.max_height} if self.kind == "HLS" else {}
+            if self.kind == "HLS" and self.ffmpeg is not None:
+                options["ffmpeg"] = self.ffmpeg
             path = download(
                 self.url, self.target, self._progress, self.cancel_event, **options
             )
@@ -166,6 +170,23 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
 
+        audio_row = QHBoxLayout()
+        self.separate_audio = QCheckBox("Audio separato HLS (sperimentale)")
+        self.separate_audio.setEnabled(False)
+        self.separate_audio.setToolTip("Seleziona la traccia unica o predefinita e uniscila in MKV senza ricodifica. Richiede FFmpeg locale affidabile.")
+        self.ffmpeg_path = QLineEdit()
+        self.ffmpeg_path.setReadOnly(True)
+        self.ffmpeg_path.setPlaceholderText("FFmpeg non selezionato")
+        self.ffmpeg_path.setEnabled(False)
+        self.ffmpeg_button = QPushButton("Scegli FFmpeg…")
+        self.ffmpeg_button.setEnabled(False)
+        self.ffmpeg_button.clicked.connect(self.choose_ffmpeg)
+        audio_row.addWidget(self.separate_audio)
+        audio_row.addWidget(self.ffmpeg_path, 1)
+        audio_row.addWidget(self.ffmpeg_button)
+        layout.addLayout(audio_row)
+        self.separate_audio.toggled.connect(self._refresh_controls)
+
         layout.addWidget(QLabel("Coda download (sequenziale)"))
         self.queue_table = QTableWidget(0, 4)
         self.queue_table.setHorizontalHeaderLabels(["File", "Stato", "Dati ricevuti", "Esito"])
@@ -214,7 +235,11 @@ class MainWindow(QMainWindow):
         can_cancel_analysis = analyzing and not self.analyzer.cancel_event.is_set()
         self.cancel_button.setEnabled(not self._closing and (can_cancel_analysis or (downloading and self.queue.active.state == "running")))
         self.cancel_button.setText("Annulla analisi" if analyzing else "Annulla download")
-        self.quality.setEnabled(can_add and self.candidates[row].kind == "HLS")
+        hls_selected = can_add and self.candidates[row].kind == "HLS"
+        self.quality.setEnabled(hls_selected)
+        self.separate_audio.setEnabled(hls_selected)
+        self.ffmpeg_path.setEnabled(hls_selected and self.separate_audio.isChecked())
+        self.ffmpeg_button.setEnabled(hls_selected and self.separate_audio.isChecked())
         job = self._selected_job()
         self.remove_button.setEnabled(not self._closing and job is not None and job.state not in {"running", "cancelling"})
 
@@ -297,6 +322,17 @@ class MainWindow(QMainWindow):
     def show_error(self, message: str):
         self.status.setText(f"Errore: {message}")
 
+    def choose_ffmpeg(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Scegli un FFmpeg locale affidabile",
+                                              "", "FFmpeg (ffmpeg.exe ffmpeg);;Tutti i file (*)")
+        if not path:
+            return
+        candidate = Path(path)
+        if not candidate.is_absolute() or not candidate.is_file() or candidate.name.lower() not in {"ffmpeg.exe", "ffmpeg"}:
+            QMessageBox.information(self, "FFmpeg", "Seleziona un eseguibile FFmpeg locale affidabile.")
+            return
+        self.ffmpeg_path.setText(str(candidate.resolve()))
+
     def download_selected(self):
         if self.queue.active is None:
             self.enqueue_selected()
@@ -312,11 +348,19 @@ class MainWindow(QMainWindow):
         suggested = suggested_filename(item)
         caption = "Salva video" if not suggested.endswith(".video") else "Salva video (estensione .video riconosciuta automaticamente se possibile)"
         height = self.quality.currentData() if item.kind == "HLS" else None
+        ffmpeg = None
+        if item.kind == "HLS" and self.separate_audio.isChecked():
+            selected = Path(self.ffmpeg_path.text())
+            if not selected.is_absolute() or not selected.is_file():
+                QMessageBox.information(self, "FFmpeg", "Scegli prima un FFmpeg locale affidabile.")
+                return
+            ffmpeg = str(selected)
+            caption = "Salva video (formato automatico .video; MKV se audio separato)"
         target, _ = QFileDialog.getSaveFileName(self, caption, suggested)
         if not target or self._closing:
             return
         try:
-            self.queue.add(item.url, target, item.kind, height)
+            self.queue.add(item.url, target, item.kind, height, ffmpeg=ffmpeg)
         except ValueError as exc:
             QMessageBox.information(self, "Coda download", str(exc))
             return
@@ -332,7 +376,7 @@ class MainWindow(QMainWindow):
             return
         self.progress.setRange(0, 0)
         self.download_details.setText("In attesa dei dati…")
-        self.downloader = _DownloadWorker(job.url, job.target, job.kind, job.max_height)
+        self.downloader = _DownloadWorker(job.url, job.target, job.kind, job.max_height, job.ffmpeg)
         self.downloader.progress.connect(self.update_download_progress)
         self.downloader.completed.connect(self.download_done)
         self.downloader.failed.connect(self.download_error)
