@@ -1,13 +1,17 @@
 """Safe downloader for unencrypted, finite HLS VOD playlists."""
 from __future__ import annotations
 
+import os
 import re
+import tempfile
+from dataclasses import dataclass
 import threading
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .file_output import atomic_download
+from .local_mux import mux_local_tracks
 from .segment_response import segment_length, verify_segment_length
 from .secure_http import safe_opener
 from .security import validate_public_http_url
@@ -66,7 +70,14 @@ def _attributes(value: str) -> dict[str, str]:
     raise UnsupportedHLSError("Attributi HLS mancanti.")
 
 
-def _select_master_variant(text: str, base_url: str, max_height: int | None = None) -> str:
+@dataclass(frozen=True)
+class Variant:
+    video_url: str
+    audio_url: str | None = None
+
+
+def _select_master(text: str, base_url: str, max_height: int | None = None,
+                   *, separate_audio: bool = False) -> Variant:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines or lines[0] != "#EXTM3U":
         raise UnsupportedHLSError("Intestazione HLS master non valida.")
@@ -75,7 +86,7 @@ def _select_master_variant(text: str, base_url: str, max_height: int | None = No
         raise UnsupportedHLSError("La playlist master contiene direttive non supportate.")
     # Audio renditions with no URI are carried by the selected video stream.
     # An unknown/mixed/external group must not be silently downloaded without audio.
-    audio_groups: dict[str, list[bool]] = {}
+    audio_groups: dict[str, list[dict[str, str]]] = {}
     for line in lines[1:]:
         if line.startswith("#EXT-X-MEDIA:"):
             attrs = _attributes(line.split(":", 1)[1])
@@ -83,7 +94,7 @@ def _select_master_variant(text: str, base_url: str, max_height: int | None = No
                 group = attrs.get("GROUP-ID")
                 if not group:
                     raise UnsupportedHLSError("Gruppo audio HLS non valido.")
-                audio_groups.setdefault(group, []).append("URI" not in attrs)
+                audio_groups.setdefault(group, []).append(attrs)
     variants = []
     unsupported_tracks = False
     pending = None
@@ -100,7 +111,22 @@ def _select_master_variant(text: str, base_url: str, max_height: int | None = No
         if pending is None:
             raise UnsupportedHLSError("URI non associato a una variante HLS.")
         group = pending.get("AUDIO")
-        if (group and not all(audio_groups.get(group, [False]))) or pending.get("VIDEO") or pending.get("SUBTITLES"):
+        renditions = audio_groups.get(group, []) if group else []
+        audio_url = None
+        compatible = not (pending.get("VIDEO") or pending.get("SUBTITLES"))
+        if group and not renditions:
+            compatible = False
+        elif any("URI" in rendition for rendition in renditions):
+            # For the initial separate-audio support accept only groups with
+            # explicit external URIs for every rendition. Never guess a mixed group.
+            defaults = [r for r in renditions if r.get("DEFAULT") == "YES"]
+            selected = defaults[0] if len(defaults) == 1 else renditions[0] if len(renditions) == 1 else None
+            if (not separate_audio or not all(r.get("URI") for r in renditions)
+                    or selected is None):
+                compatible = False
+            else:
+                audio_url = urljoin(base_url, selected["URI"])
+        if not compatible:
             unsupported_tracks = True
             pending = None
             continue
@@ -125,7 +151,10 @@ def _select_master_variant(text: str, base_url: str, max_height: int | None = No
         if max_height is not None and not (0 < height <= max_height):
             pending = None
             continue
-        variants.append(((width * height, bandwidth), validate_public_http_url(variant_url)))
+        variants.append(((width * height, bandwidth), Variant(
+            validate_public_http_url(variant_url),
+            validate_public_http_url(audio_url) if audio_url else None,
+        )))
         pending = None
     if pending is not None:
         raise UnsupportedHLSError("Playlist master HLS non valida: variante senza URI.")
@@ -136,6 +165,10 @@ def _select_master_variant(text: str, base_url: str, max_height: int | None = No
             raise UnsupportedHLSError("Nessuna variante HLS compatibile con la risoluzione richiesta.")
         raise UnsupportedHLSError("Nessuna variante HLS compatibile entro i limiti consentiti.")
     return max(variants, key=lambda item: item[0])[1]
+
+
+def _select_master_variant(text: str, base_url: str, max_height: int | None = None) -> str:
+    return _select_master(text, base_url, max_height).video_url
 
 
 def _resolve_media_playlist(text: str, base_url: str) -> tuple[list[str], str]:
@@ -188,50 +221,95 @@ def _resolve_media_playlist(text: str, base_url: str) -> tuple[list[str], str]:
     return ([init_segment] if init_segment else []) + segments, base_url
 
 
+def _check_cancel(event):
+    if event is not None and event.is_set():
+        raise InterruptedError("Download annullato.")
+
+
+def _write_segments(segment_urls, output, timeout, cancel_event, progress, received=0):
+    initial = received
+    for segment_url in segment_urls:
+        _check_cancel(cancel_event)
+        segment_size = 0
+        with _open(segment_url, timeout) as response:
+            validate_public_http_url(response.geturl())
+            expected = segment_length(response, MAX_SEGMENT_BYTES)
+            while True:
+                _check_cancel(cancel_event)
+                chunk = response.read(256 * 1024)
+                if not chunk:
+                    break
+                segment_size += len(chunk)
+                if segment_size > MAX_SEGMENT_BYTES:
+                    raise UnsupportedHLSError("Un segmento supera il limite consentito.")
+                if received + len(chunk) > MAX_TOTAL_BYTES:
+                    raise UnsupportedHLSError("Il download supera il limite totale consentito.")
+                output.write(chunk)
+                received += len(chunk)
+                if progress:
+                    progress(received, None)
+            verify_segment_length(segment_size, expected)
+    if received == initial:
+        raise ValueError("Download incompleto: nessun dato ricevuto.")
+    return received
+
+
 def download_hls(url: str, destination: str | Path, progress=None,
                  cancel_event: threading.Event | None = None, timeout: int = 20,
-                 *, max_height: int | None = None) -> Path:
-    """Download a clear HLS VOD; optional resolution ceiling for a master playlist."""
+                 *, max_height: int | None = None, ffmpeg: str | Path | None = None) -> Path:
+    """Download clear HLS VOD; optional explicit FFmpeg for separate audio.
+
+    Separate audio is selected only when a trusted executable is supplied and
+    the target is MKV. Both playlists are validated before any segment GET.
+    """
     if max_height is not None and (type(max_height) is not int or max_height <= 0):
         raise ValueError("Limite di risoluzione non valido.")
-    if cancel_event and cancel_event.is_set():
-        raise InterruptedError("Download annullato.")
+    _check_cancel(cancel_event)
+    target = Path(destination)
+    if os.path.lexists(target):
+        raise FileExistsError("Il file di destinazione esiste già.")
+    if ffmpeg is not None:
+        executable = Path(ffmpeg)
+        if not executable.is_absolute() or not executable.is_file():
+            raise ValueError("Indica un eseguibile FFmpeg locale affidabile.")
+        if target.suffix.lower() not in {".mkv", ".video"}:
+            raise ValueError("Per l'audio separato scegli MKV o il formato automatico.")
     playlist, final_url = _read_playlist(url, timeout)
+    audio_url = None
     if any(line.strip().startswith("#EXT-X-STREAM-INF") for line in playlist.splitlines()):
-        variant_url = _select_master_variant(playlist, final_url, max_height)
-        playlist, final_url = _read_playlist(variant_url, timeout)
-        if any(line.strip().startswith("#EXT-X-STREAM-INF") for line in playlist.splitlines()):
-            raise UnsupportedHLSError("Playlist master HLS annidata: non supportata.")
+        variant = _select_master(playlist, final_url, max_height, separate_audio=ffmpeg is not None)
+        audio_url = variant.audio_url
+        _check_cancel(cancel_event)
+        playlist, final_url = _read_playlist(variant.video_url, timeout)
     elif max_height is not None:
         raise UnsupportedHLSError("La playlist HLS non dichiara varianti: usa qualità automatica.")
     segment_urls, _ = _resolve_media_playlist(playlist, final_url)
-    target = Path(destination)
-    received = 0
+    _check_cancel(cancel_event)
+    if audio_url:
+        audio_playlist, audio_base = _read_playlist(audio_url, timeout)
+        audio_segments, _ = _resolve_media_playlist(audio_playlist, audio_base)
+        if len(segment_urls) + len(audio_segments) > MAX_SEGMENTS:
+            raise UnsupportedHLSError("Le due tracce contengono troppi segmenti.")
+        _check_cancel(cancel_event)
+        # Use the true muxed suffix, never concatenate separate tracks.
+        final_target = target.with_suffix(".mkv")
+        if os.path.lexists(final_target):
+            raise FileExistsError("Il file MKV di destinazione esiste già.")
+        final_target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".mycinema-tracks-", dir=final_target.parent) as stage:
+            video_path = Path(stage) / "video.track"
+            audio_path = Path(stage) / "audio.track"
+            with video_path.open("xb") as output:
+                received = _write_segments(segment_urls, output, timeout, cancel_event, progress)
+            with audio_path.open("xb") as output:
+                _write_segments(audio_segments, output, timeout, cancel_event, progress, received)
+            _check_cancel(cancel_event)
+            return mux_local_tracks(ffmpeg, video_path, audio_path, final_target, cancel_event)
+    # No separate audio: preserve the existing direct concatenation behavior.
+    # An explicit MKV target with FFmpeg must not be used to mislabel a raw stream.
+    if ffmpeg is not None and target.suffix.lower() == ".mkv":
+        raise UnsupportedHLSError("La variante ha audio incorporato: usa il formato automatico.")
     published: list[Path] = []
     with atomic_download(target, cancel_event, published=published) as output:
-        for segment_url in segment_urls:
-            if cancel_event and cancel_event.is_set():
-                raise InterruptedError("Download annullato.")
-            segment_size = 0
-            with _open(segment_url, timeout) as response:
-                validate_public_http_url(response.geturl())
-                expected = segment_length(response, MAX_SEGMENT_BYTES)
-                while True:
-                    if cancel_event and cancel_event.is_set():
-                        raise InterruptedError("Download annullato.")
-                    chunk = response.read(256 * 1024)
-                    if not chunk:
-                        break
-                    segment_size += len(chunk)
-                    if segment_size > MAX_SEGMENT_BYTES:
-                        raise UnsupportedHLSError("Un segmento supera il limite consentito.")
-                    if received + len(chunk) > MAX_TOTAL_BYTES:
-                        raise UnsupportedHLSError("Il download supera il limite totale consentito.")
-                    output.write(chunk)
-                    received += len(chunk)
-                    if progress:
-                        progress(received, None)
-                verify_segment_length(segment_size, expected)
-        if received == 0:
-            raise ValueError("Download incompleto: nessun dato ricevuto.")
+        _write_segments(segment_urls, output, timeout, cancel_event, progress)
     return published[0]

@@ -348,3 +348,96 @@ b.m4s
 """
     urls, _ = hls._resolve_media_playlist(text, "https://cdn.example/list.m3u8")
     assert urls == ["https://cdn.example/init.mp4", "https://cdn.example/a.m4s", "https://cdn.example/b.m4s"]
+
+
+def _separate_audio_fixture(tmp_path, monkeypatch, *, audio_playlist=None):
+    base = "https://cdn.example/"
+    master = b"""#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Italiano",DEFAULT=YES,URI="it.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=NO,URI="en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="audio"
+video.m3u8
+"""
+    bodies = {
+        base + "master.m3u8": master,
+        base + "video.m3u8": b"#EXTM3U\n#EXTINF:4,\nv.ts\n#EXT-X-ENDLIST\n",
+        base + "it.m3u8": audio_playlist or b"#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n",
+        base + "v.ts": b"VIDEO",
+        base + "a.ts": b"AUDIO",
+    }
+    calls = []
+    def open_resource(url, timeout):
+        calls.append(url)
+        return Response(bodies[url], url)
+    monkeypatch.setattr(hls, "_open", open_resource)
+    monkeypatch.setattr(hls, "validate_public_http_url", lambda value: value)
+    executable = tmp_path / "ffmpeg.exe"
+    executable.touch()
+    return base, executable, calls
+
+
+def test_separate_audio_uses_default_and_local_mux(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch)
+    target = tmp_path / "movie.video"
+    progress = []
+    def mux(ffmpeg, video, audio, destination, cancel_event):
+        assert ffmpeg == executable
+        assert video.read_bytes() == b"VIDEO"
+        assert audio.read_bytes() == b"AUDIO"
+        assert destination == target.with_suffix(".mkv")
+        destination.write_bytes(b"merged")
+        return destination
+    monkeypatch.setattr(hls, "mux_local_tracks", mux)
+    result = hls.download_hls(base + "master.m3u8", target, ffmpeg=executable,
+                              progress=lambda count, total: progress.append(count))
+    assert result == target.with_suffix(".mkv")
+    assert result.read_bytes() == b"merged"
+    assert calls == [base + part for part in ("master.m3u8", "video.m3u8", "it.m3u8", "v.ts", "a.ts")]
+    assert progress == [5, 10]
+    assert not list(tmp_path.glob(".mycinema-*"))
+
+
+def test_encrypted_audio_rejected_before_segment_download(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch,
+        audio_playlist=b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n')
+    with pytest.raises(hls.UnsupportedHLSError, match="cifrati"):
+        hls.download_hls(base + "master.m3u8", tmp_path / "movie.video", ffmpeg=executable)
+    assert calls == [base + part for part in ("master.m3u8", "video.m3u8", "it.m3u8")]
+    assert not list(tmp_path.glob("movie*"))
+
+
+def test_separate_audio_combined_size_limit(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(hls, "MAX_TOTAL_BYTES", 9)
+    monkeypatch.setattr(hls, "mux_local_tracks", lambda *args: pytest.fail("unexpected mux"))
+    with pytest.raises(hls.UnsupportedHLSError, match="limite totale"):
+        hls.download_hls(base + "master.m3u8", tmp_path / "movie.video", ffmpeg=executable)
+    assert not list(tmp_path.glob(".mycinema-*"))
+
+
+def test_separate_audio_mux_failure_cleans_tracks(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch)
+    def mux(*args):
+        raise ValueError("mux failed")
+    monkeypatch.setattr(hls, "mux_local_tracks", mux)
+    with pytest.raises(ValueError, match="mux failed"):
+        hls.download_hls(base + "master.m3u8", tmp_path / "movie.video", ffmpeg=executable)
+    assert not list(tmp_path.glob(".mycinema-*"))
+    assert not list(tmp_path.glob("movie*"))
+
+
+def test_separate_audio_without_explicit_ffmpeg_rejected(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch)
+    with pytest.raises(hls.UnsupportedHLSError, match="tracce audio"):
+        hls.download_hls(base + "master.m3u8", tmp_path / "movie.video")
+    assert calls == [base + "master.m3u8"]
+
+
+def test_existing_mux_destination_preserved(tmp_path, monkeypatch):
+    base, executable, calls = _separate_audio_fixture(tmp_path, monkeypatch)
+    existing = tmp_path / "movie.mkv"
+    existing.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        hls.download_hls(base + "master.m3u8", tmp_path / "movie.video", ffmpeg=executable)
+    assert existing.read_bytes() == b"existing"
+    assert not any(url.endswith(".ts") for url in calls)
