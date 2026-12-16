@@ -29,3 +29,7 @@ La prova locale controlla su Windows e Ubuntu tre richieste della fixture fissa 
 ## Collaudo con confine di sistema operativo
 
 Aggiunta una configurazione Windows Sandbox offline con cartella di build dedicata in sola lettura, rete e reindirizzamenti disabilitati. Vedere `docs/COLLAUDO_SANDBOX.md`. La suite controlla il profilo XML; il collaudo reale dell'hypervisor richiede un PC compatibile e non è ancora eseguito. Nessuna navigazione esterna abilitata. Non abilitare la rete nel profilo offline.
+
+## Client HTTPS sperimentale
+
+`controlled_fetch.py` prepara un componente separato di accesso GET, senza cookie o credenziali, a una sola origine HTTPS porta 443 dichiarata dal chiamante. Riusa la validazione DNS e il socket con indirizzo verificato, rifiuta i redirect fuori origine prima di richiederli, limita richieste, redirect, tipi e dimensioni delle risorse testuali. Non esegue script, non espone un server proxy e non è collegato a Qt WebEngine. L'origine indicata non costituisce prova di autorizzazione. I timeout dei socket non equivalgono a una scadenza complessiva; la suite usa risposte simulate, non prova isolamento di rete del browser. Rimangono indispensabili un confine verificabile e prove reali prima di abilitare navigazione esterna.
