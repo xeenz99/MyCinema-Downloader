@@ -9,10 +9,10 @@ Il progetto è separato da MyCinema; l'integrazione con la Raccolta verrà affro
 Prototipo iniziale. Questa base implementa:
 - validazione URL HTTP/HTTPS e protezioni SSRF con DNS pinning;
 - riconoscimento di file video diretti e manifest HLS/DASH pubblici; il tipo MIME dichiarato prevale sul nome del file, le pagine HTML vengono analizzate anche quando terminano in .mp4/.m3u8/.mpd e l'estensione da sola è un indizio soltanto per risposte generiche o prive di tipo; i manifest dichiarati esplicitamente come testo semplice non vengono identificati direttamente;
-- individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript;
+- individuazione di riferimenti video espliciti in pagine HTML statiche e stringhe URL presenti in JSON/script incorporati, senza eseguire JavaScript; lettura di metadati VideoObject.contentUrl, sorgenti JSON con MIME video/HLS/DASH, link preload/alternate/enclosure e object/embed tipizzati, anche per indirizzi privi di estensione;
 - ricerca estesa opzionale negli script esterni HTTPS della pagina iniziale, limitata alla stessa origine e senza esecuzione JavaScript;
 - prototipo interno di raccolta HTML/script in memoria per una futura riproduzione offline isolata; non esegue ancora contenuti esterni;
-- ricerca limitata a 15 pagine e profondità 2 nell'interfaccia, seguendo collegamenti e iframe della stessa origine (i redirect sono soggetti alla validazione della rete pubblica);
+- ricerca configurabile nell'interfaccia da 1 a 100 pagine e profondità da 0 a 5 (predefiniti 15 e 2; 0 analizza solo la pagina iniziale), seguendo collegamenti della stessa origine e iframe; l'opzione disattivata inizialmente Analizza anche i player incorporati su altri domini permette di leggere iframe espliciti pubblici (anche data-src e data-embed-url) nello stesso budget. Non segue link esterni generici, non usa sessioni autenticate e non esegue JavaScript; ogni richiesta e redirect rimangono soggetti alla validazione della rete pubblica;
 - annullamento cooperativo dell'analisi statica e degli script esterni, anche alla chiusura: interrompe le richieste successive, ma attende il ritorno delle operazioni DNS/HTTP già in corso; i risultati parziali dell'analisi annullata non vengono mostrati;
 - interfaccia desktop con diagnostica di analisi (pagine visitate, errori, troncamento e limite di ricerca), avviso per pagine con JavaScript e conservazione dei risultati validi;
 - download di file video diretti con avanzamento e annullamento;

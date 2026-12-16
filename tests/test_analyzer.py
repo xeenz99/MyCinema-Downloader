@@ -435,3 +435,154 @@ def test_analysis_cancellation_after_read_stops_crawl(monkeypatch):
         analyzer.analyze_url("https://site.example/watch", max_pages=5, stats=stats, cancel_event=cancel)
     assert len(calls) == 1
     assert stats.failed == 0
+
+
+@pytest.mark.parametrize("html,expected", [
+    ('<script type="application/ld+json">{"@type":"VideoObject","contentUrl":"https://cdn.example/asset/42","encodingFormat":"video/mp4","embedUrl":"https://cdn.example/player"}</script>',
+     [("https://cdn.example/asset/42", "File video", "video/mp4")]),
+    ('<script type="application/ld+json">{"@graph":[{"@type":["Thing","VideoObject"],"contentUrl":"/asset/7"}]}</script>',
+     [("https://site.example/asset/7", "File video", "")]),
+    ('<video><source src="/manifest" type="application/vnd.apple.mpegurl"></video>',
+     [("https://site.example/manifest", "HLS", "application/vnd.apple.mpegurl")]),
+    ('<script type="application/json">{"sources":[{"file":"/stream","type":"application/dash+xml"}]}</script>',
+     [("https://site.example/stream", "DASH", "application/dash+xml")]),
+    ('<link rel="preload" href="/stream" type="video/webm"><object data="/video" type="video/mp4"></object>',
+     [("https://site.example/stream", "File video", "video/webm"), ("https://site.example/video", "File video", "video/mp4")]),
+    ('<script type="application/json">{"api":"/api","src":"/image","type":"image/png"}</script>',
+     []),
+    ('<script type="application/ld+json">{"@type":"VideoObject","embedUrl":"/player","thumbnailUrl":"/poster.jpg"}</script>',
+     []),
+])
+def test_structured_media_discovery(monkeypatch, html, expected):
+    class Response(FakeResponse):
+        def read(self, size=-1):
+            return html.encode()
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: type("Opener", (), {
+        "open": lambda self, request, timeout=0: Response()
+    })())
+    assert [(item.url, item.kind, item.content_type) for item in analyzer.analyze_url("https://site.example/watch")] == expected
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_explicit_external_iframe_opt_in(monkeypatch, enabled):
+    pages = {
+        "https://site.example/watch": b'<a href="https://other.example/unrelated">Other</a><iframe data-src="https://player.example/embed"></iframe>',
+        "https://player.example/embed": b'<a href="https://player.example/catalog">Catalog</a><iframe src="https://nested.example/player"></iframe><video src="/licensed.mp4"></video>',
+        "https://nested.example/player": b'<video src="/extra.webm"></video>',
+    }
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            return pages[self.url]
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    results = analyzer.analyze_url("https://site.example/watch", max_pages=5,
+                                   external_embeds=enabled, stats=stats)
+    assert calls == (list(pages) if enabled else ["https://site.example/watch"])
+    assert [item.url for item in results] == ([
+        "https://player.example/licensed.mp4", "https://nested.example/extra.webm"
+    ] if enabled else [])
+    assert stats.external_embeds == (2 if enabled else 0)
+
+
+def test_external_iframe_shares_budget_and_rejects_private_destination(monkeypatch):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+        def geturl(self):
+            return self.url
+        def read(self, size=-1):
+            if self.url.endswith("/watch"):
+                return b'<iframe src="http://127.0.0.1/local"></iframe><iframe src="https://player.example/one"></iframe><iframe src="https://player.example/two"></iframe>'
+            return b'<video src="/licensed.mp4"></video>'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    def validate(url):
+        if "127.0.0.1" in url:
+            raise ValueError("private destination")
+        return url
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", validate)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    results = analyzer.analyze_url("https://site.example/watch", max_pages=2,
+                                   external_embeds=True, stats=stats)
+    assert calls == ["https://site.example/watch", "https://player.example/one"]
+    assert [item.url for item in results] == ["https://player.example/licensed.mp4"]
+    assert stats.external_embeds == 1
+    assert stats.page_limit_reached
+
+
+@pytest.mark.parametrize("max_pages,max_depth,count", [(30, 2, 30), (1000, 5, 100), (30, 0, 1)])
+def test_configurable_page_budget(monkeypatch, max_pages, max_depth, count):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            if self.url.endswith("/watch"):
+                return "".join(f'<a href="/page{i}">Page</a>' for i in range(120)).encode()
+            return b'<video src="/sample.mp4"></video>'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    analyzer.analyze_url("https://site.example/watch", max_pages=max_pages, max_depth=max_depth, stats=stats)
+    assert len(calls) == count
+    assert stats.inspected == count
+    assert stats.page_limit_reached == (max_depth > 0)
+
+
+@pytest.mark.parametrize("depth,count", [(2, 3), (4, 5), (99, 6)])
+def test_configurable_depth_budget(monkeypatch, depth, count):
+    calls = []
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            number = int(self.url.rsplit("/", 1)[1])
+            return f'<a href="/{number+1}">Next</a>'.encode()
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response(request.full_url)
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    analyzer.analyze_url("https://site.example/0", max_pages=20, max_depth=depth)
+    assert len(calls) == count
