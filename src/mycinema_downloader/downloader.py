@@ -24,7 +24,8 @@ def download_file(url: str, destination: str | Path, progress=None,
     target = Path(destination)
     request = Request(safe_url, headers={"User-Agent": "MyCinemaDownloader/0.1"})
     opener = safe_opener(_SafeRedirect())
-    with atomic_download(target, cancel_event) as output:
+    published: list[Path] = []
+    with atomic_download(target, cancel_event, published=published) as output:
         with opener.open(request, timeout=timeout) as response:
             validate_public_http_url(response.geturl())
             # A complete direct download must not be an HTML/JSON error page
@@ -55,4 +56,4 @@ def download_file(url: str, destination: str | Path, progress=None,
                     progress(received, total)
             if received == 0 or (total is not None and received != total):
                 raise ValueError("Download incompleto: dimensione ricevuta non valida.")
-    return target
+    return published[0]

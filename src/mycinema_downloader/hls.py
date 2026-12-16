@@ -168,7 +168,8 @@ def download_hls(url: str, destination: str | Path, progress=None,
     segment_urls, _ = _resolve_media_playlist(playlist, final_url)
     target = Path(destination)
     received = 0
-    with atomic_download(target, cancel_event) as output:
+    published: list[Path] = []
+    with atomic_download(target, cancel_event, published=published) as output:
         for segment_url in segment_urls:
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Download annullato.")
@@ -194,4 +195,4 @@ def download_hls(url: str, destination: str | Path, progress=None,
                 verify_segment_length(segment_size, expected)
         if received == 0:
             raise ValueError("Download incompleto: nessun dato ricevuto.")
-    return target
+    return published[0]
