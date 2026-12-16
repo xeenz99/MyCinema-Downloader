@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QProcess, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
@@ -71,6 +71,13 @@ class MainWindow(QMainWindow):
         self.analyzer: _AnalyzeWorker | None = None
         self.downloader: _DownloadWorker | None = None
         self._closing = False
+        self._browser_timed_out = False
+        self.browser_process = QProcess(self)
+        self.browser_process.finished.connect(self._browser_finished)
+        self.browser_process.errorOccurred.connect(self._browser_error)
+        self.browser_timer = QTimer(self)
+        self.browser_timer.setSingleShot(True)
+        self.browser_timer.timeout.connect(self._browser_timeout)
 
         root = QWidget()
         layout = QVBoxLayout(root)
@@ -101,6 +108,13 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.download_button)
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
+
+        self.browser_check = QPushButton("Verifica browser (sperimentale)")
+        self.browser_check.clicked.connect(self.check_browser)
+        self.browser_status = QLabel("Browser: navigazione esterna non ancora disponibile.")
+        self.browser_status.setWordWrap(True)
+        layout.addWidget(self.browser_check)
+        layout.addWidget(self.browser_status)
 
         self.status = QLabel("Pronto. Sono supportati URL pubblici senza login o DRM.")
         self.status.setWordWrap(True)
@@ -193,7 +207,45 @@ class MainWindow(QMainWindow):
     def download_finished(self):
         self._refresh_controls()
 
+    def check_browser(self):
+        if self._closing or self.browser_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        self._browser_timed_out = False
+        self.browser_check.setEnabled(False)
+        self.browser_status.setText("Browser: verifica JavaScript su pagina dimostrativa…")
+        self.browser_timer.start(25000)
+        args = ["--browser-check"] if getattr(sys, "frozen", False) else [
+            "-m", "mycinema_downloader", "--browser-check"
+        ]
+        self.browser_process.start(sys.executable, args)
+
+    def _browser_timeout(self):
+        self._browser_timed_out = True
+        self.browser_process.kill()
+
+    def _browser_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self.browser_timer.stop()
+            self.browser_status.setText("Browser: impossibile avviare la verifica.")
+            self.browser_check.setEnabled(not self._closing)
+
+    def _browser_finished(self, exit_code, exit_status):
+        self.browser_timer.stop()
+        if self._browser_timed_out:
+            message = "Browser: verifica scaduta."
+        elif exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
+            message = "Browser: JavaScript verificato su pagina dimostrativa. Siti esterni non abilitati."
+        else:
+            message = "Browser: verifica non riuscita. Siti esterni non abilitati."
+        self.browser_status.setText(message)
+        self.browser_check.setEnabled(not self._closing)
+
     def closeEvent(self, event):
+        if self.browser_process.state() != QProcess.ProcessState.NotRunning:
+            self.browser_timer.stop()
+            self.browser_process.kill()
+            self.browser_process.waitForFinished(2000)
+
         active_workers = [
             worker for worker in (self.analyzer, self.downloader)
             if worker and worker.isRunning()
@@ -221,6 +273,9 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     """Start the desktop application from either supported entry point."""
+    if sys.argv[1:] == ["--browser-check"]:
+        from .browser_probe import main as browser_main
+        return browser_main()
     application = QApplication.instance() or QApplication(sys.argv)
     window = MainWindow()
     window.show()

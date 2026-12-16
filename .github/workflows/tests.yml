@@ -59,6 +59,17 @@ jobs:
             throw "Avvio eseguibile: timeout"
           }
           if ($process.ExitCode -ne 0) { throw "Avvio eseguibile: codice $($process.ExitCode)" }
+      - name: Smoke test packaged browser diagnostic
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $exe = Join-Path $PWD "dist/MyCinema-Downloader/MyCinema-Downloader.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--browser-check" -PassThru
+          if (-not $process.WaitForExit(45000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "Verifica browser: timeout"
+          }
+          if ($process.ExitCode -ne 0) { throw "Verifica browser: codice $($process.ExitCode)" }
       - name: Create portable ZIP and checksum
         shell: pwsh
         run: |

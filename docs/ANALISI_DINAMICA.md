@@ -17,3 +17,7 @@ La prova in `tests/fixtures/browser_probe.py` usa una pagina sintetica fissa e u
 ## Consolidamento
 
 Le due verifiche sono complementari: fixture JavaScript e richiesta HTTPS intercettata sui quattro ambienti, più server loopback di controllo su Windows. Entrambe restano prove sperimentali, non funzionalità dell'applicazione. L'assenza di richieste al server di test non prova l'isolamento completo del browser. Nessuna navigazione esterna abilitata.
+
+## Diagnostica distribuita
+
+La fixture JavaScript è stata spostata nel modulo `mycinema_downloader.browser_probe` e può essere eseguita tramite il pulsante Verifica browser o il comando `--browser-check`. Il processo separato accetta solo la fixture fissa, non legge l'URL inserito nella finestra. Controlla il DOM, il profilo temporaneo e il blocco della richiesta HTTPS prevista. Il pacchetto Windows deve superare anche il comando di verifica. Non è un browser di navigazione né una verifica completa dell'isolamento.
