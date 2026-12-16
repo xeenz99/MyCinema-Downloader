@@ -21,3 +21,7 @@ Le due verifiche sono complementari: fixture JavaScript e richiesta HTTPS interc
 ## Diagnostica distribuita
 
 La fixture JavaScript è stata spostata nel modulo `mycinema_downloader.browser_probe` e può essere eseguita tramite il pulsante Verifica browser o il comando `--browser-check`. Il processo separato accetta solo la fixture fissa, non legge l'URL inserito nella finestra. Controlla il DOM, il profilo temporaneo e il blocco della richiesta HTTPS prevista. Il pacchetto Windows deve superare anche il comando di verifica. Non è un browser di navigazione né una verifica completa dell'isolamento.
+
+## Verifica rete multipiattaforma
+
+La prova locale controlla su Windows e Ubuntu tre richieste della fixture fissa (immagine, fetch e iframe). Il server loopback viene prima raggiunto da un client di controllo senza proxy, poi deve rimanere senza richieste durante l'esecuzione JavaScript. Il DOM deve confermare gli errori di immagine e fetch e la creazione dell'iframe di prova. Questa verifica riguarda esclusivamente la fixture e non dimostra l'isolamento a livello di sistema, DNS rebinding, WebRTC o altri canali. Non abilita pagine esterne.
