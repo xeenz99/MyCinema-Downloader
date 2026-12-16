@@ -203,3 +203,11 @@ class MainWindow(QMainWindow):
             for worker in (self.analyzer, self.downloader)
         ):
             self.close()
+
+
+def main() -> int:
+    """Start the desktop application from either supported entry point."""
+    application = QApplication.instance() or QApplication(sys.argv)
+    window = MainWindow()
+    window.show()
+    return application.exec()
