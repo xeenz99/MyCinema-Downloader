@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPushButton, QProgressBar, QTableWidget, QTableWidgetItem,
@@ -210,4 +210,8 @@ def main() -> int:
     application = QApplication.instance() or QApplication(sys.argv)
     window = MainWindow()
     window.show()
+    if "--smoke-test" in sys.argv:
+        if not window.isVisible():
+            return 1
+        QTimer.singleShot(100, application.quit)
     return application.exec()
