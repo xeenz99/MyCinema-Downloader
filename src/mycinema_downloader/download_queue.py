@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import os
+from pathlib import Path
 
 MAX_JOBS = 100
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -19,10 +20,18 @@ class DownloadJob:
     result: str = ""
     received: int = 0
     total: int | None = None
+    ffmpeg: str | None = None
 
 
 def _target_key(path: str) -> str:
     return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _target_keys(target: str, ffmpeg: str | None) -> set[str]:
+    keys = {_target_key(target)}
+    if ffmpeg is not None:
+        keys.add(_target_key(str(Path(target).with_suffix(".mkv"))))
+    return keys
 
 
 class DownloadQueue:
@@ -46,16 +55,24 @@ class DownloadQueue:
                 return i
         raise KeyError(job_id)
 
-    def add(self, url: str, target: str, kind: str, max_height: int | None = None) -> DownloadJob:
+    def add(self, url: str, target: str, kind: str, max_height: int | None = None,
+            *, ffmpeg: str | None = None) -> DownloadJob:
         if len(self._jobs) >= MAX_JOBS:
             raise ValueError("Coda piena: rimuovi alcuni elementi.")
         if not url or not target or kind not in {"File video", "HLS", "DASH"}:
             raise ValueError("Download non valido.")
-        key = _target_key(target)
-        if any(_target_key(job.target) == key and job.state not in TERMINAL for job in self._jobs):
+        ffmpeg = ffmpeg if kind == "HLS" else None
+        if ffmpeg is not None:
+            if not os.path.isabs(ffmpeg) or not os.path.isfile(ffmpeg):
+                raise ValueError("Percorso FFmpeg non valido.")
+            if Path(target).suffix.lower() not in {".video", ".mkv"}:
+                raise ValueError("Per l'audio separato scegli il formato automatico .video o MKV.")
+        keys = _target_keys(target, ffmpeg)
+        if any(job.state not in TERMINAL and _target_keys(job.target, job.ffmpeg) & keys
+               for job in self._jobs):
             raise ValueError("Destinazione già presente nella coda.")
         job = DownloadJob(self._next_id, url, os.path.abspath(target), kind,
-                          max_height if kind == "HLS" else None)
+                          max_height if kind == "HLS" else None, ffmpeg=ffmpeg)
         self._next_id += 1
         self._jobs.append(job)
         return job

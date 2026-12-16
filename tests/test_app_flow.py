@@ -371,3 +371,59 @@ def test_cancel_analysis_restores_controls_and_discards_late_results(monkeypatch
         if window.analyzer is not None:
             window.analyzer.wait(6000)
         application.processEvents()
+
+
+def test_hls_audio_option_reaches_worker_and_is_not_applied_to_direct(monkeypatch, tmp_path):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    exe = tmp_path / "ffmpeg.exe"
+    exe.touch()
+    calls = []
+
+    def download(url, destination, progress, cancel_event, **options):
+        calls.append((url, options))
+        return str(destination)
+
+    monkeypatch.setattr(app, "download_hls", download)
+    monkeypatch.setattr(app, "download_file", download)
+    monkeypatch.setattr(app.QFileDialog, "getOpenFileName", lambda *args: (str(exe), ""))
+    monkeypatch.setattr(app.QFileDialog, "getSaveFileName",
+                        lambda parent, caption, suggested: (str(tmp_path / suggested), ""))
+    try:
+        assert not window.separate_audio.isChecked()
+        window.show_candidates([MediaCandidate("https://example.test/list.m3u8", "HLS"),
+                                MediaCandidate("https://example.test/movie.mp4", "File video")], app.AnalysisStats())
+        assert window.separate_audio.isEnabled()
+        window.separate_audio.setChecked(True)
+        window.ffmpeg_button.click()
+        assert window.ffmpeg_path.text() == str(exe.resolve())
+        window.download_button.click()
+        wait_until(application, lambda: window.download_button.isEnabled())
+        assert calls[0][1] == {"max_height": None, "ffmpeg": str(exe.resolve())}
+        assert window.queue.jobs[0].ffmpeg == str(exe.resolve())
+        window.table.selectRow(1)
+        assert not window.separate_audio.isEnabled()
+        assert not window.ffmpeg_button.isEnabled()
+        window.download_button.click()
+        wait_until(application, lambda: len(calls) == 2 and window.queue.active is None)
+        assert calls[1][1] == {}
+    finally:
+        if window.downloader is not None:
+            window.downloader.wait(6000)
+        application.processEvents()
+        window.close()
+
+
+def test_hls_audio_requires_selected_ffmpeg(monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    window = app.MainWindow()
+    messages = []
+    monkeypatch.setattr(app.QMessageBox, "information", lambda *args: messages.append(args[-1]))
+    try:
+        window.show_candidates([MediaCandidate("https://example.test/list.m3u8", "HLS")], app.AnalysisStats())
+        window.separate_audio.setChecked(True)
+        window.download_button.click()
+        assert messages and "FFmpeg" in messages[0]
+        assert window.queue.jobs == ()
+    finally:
+        window.close()
