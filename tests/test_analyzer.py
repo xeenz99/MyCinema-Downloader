@@ -238,3 +238,52 @@ def test_static_media_ignores_non_video_attributes_and_handles_relative_json(mon
         "https://site.example/extra.webm",
         "https://site.example/media/clip.mp4?a=1&b=2",
     ]
+
+
+def test_secondary_page_failure_preserves_other_results(monkeypatch):
+    from urllib.error import URLError
+    pages = {
+        "https://site.example/": b'<video src="/first.mp4"></video><a href="/broken">bad</a><a href="/valid">good</a>',
+        "https://site.example/valid": b'<video src="/second.mp4"></video>',
+    }
+
+    class Response(FakeResponse):
+        def __init__(self, url):
+            self.url = url
+
+        def geturl(self):
+            return self.url
+
+        def read(self, size=-1):
+            return pages[self.url]
+
+    class Opener:
+        def open(self, request, timeout=0):
+            if request.full_url.endswith("/broken"):
+                raise URLError("unavailable")
+            return Response(request.full_url)
+
+    warnings = []
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    result = analyzer.analyze_url("https://site.example/", max_pages=3, on_warning=warnings.append)
+    assert [item.url for item in result] == [
+        "https://site.example/first.mp4",
+        "https://site.example/second.mp4",
+    ]
+    assert len(warnings) == 1
+
+
+def test_initial_page_failure_is_not_hidden(monkeypatch):
+    import pytest
+    from urllib.error import URLError
+
+    class Opener:
+        def open(self, request, timeout=0):
+            raise URLError("unavailable")
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    with pytest.raises(URLError):
+        analyzer.analyze_url("https://site.example/", max_pages=3)
+
