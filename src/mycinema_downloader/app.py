@@ -216,7 +216,7 @@ class MainWindow(QMainWindow):
             return
         item = self.candidates[row]
         suggested = suggested_filename(item)
-        caption = "Salva video" if not suggested.endswith(".video") else "Salva video (formato del contenitore non ancora identificato)"
+        caption = "Salva video" if not suggested.endswith(".video") else "Salva video (estensione .video riconosciuta automaticamente se possibile)"
         target, _ = QFileDialog.getSaveFileName(self, caption, suggested)
         if not target:
             return
