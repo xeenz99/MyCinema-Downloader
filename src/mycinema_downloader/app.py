@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .analyzer import AnalysisStats, MediaCandidate, analysis_error_message, analysis_summary, analyze_url
+from .analyzer import AnalysisStats, MediaCandidate, analysis_error_message, analysis_summary, analyze_url, check_cancelled
 from .downloader import download_file
 from .dash import download_dash
 from .hls import download_hls
@@ -26,29 +26,43 @@ from .download_queue import DownloadQueue, MAX_JOBS
 class _AnalyzeWorker(QThread):
     completed = Signal(object, object)
     failed = Signal(str)
+    cancelled = Signal()
 
     def __init__(self, url: str, extended: bool = False):
         super().__init__()
         self.url = url
         self.extended = extended
+        self.cancel_event = threading.Event()
+
+    def cancel(self):
+        self.cancel_event.set()
 
     def run(self):
         try:
             stats = AnalysisStats()
-            candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats)
+            candidates = analyze_url(self.url, max_pages=15, max_depth=2, stats=stats, cancel_event=self.cancel_event)
+            check_cancelled(self.cancel_event)
             if self.extended and stats.script_pages:
                 try:
-                    extra = discover_external_scripts(self.url)
+                    extra = discover_external_scripts(self.url, cancel_event=self.cancel_event)
                     known = {candidate.url for candidate in candidates}
                     candidates.extend(candidate for candidate in extra.candidates if candidate.url not in known)
                     stats.extended_summary = f" Script esterni analizzati: {extra.inspected}; non analizzati: {extra.skipped}."
                     if extra.truncated:
                         stats.extended_summary += " Limite degli script o dei risultati raggiunto."
+                except InterruptedError:
+                    raise
                 except (OSError, HTTPException, ValueError):
                     stats.extended_summary = " Ricerca negli script esterni non disponibile per questa pagina."
+            check_cancelled(self.cancel_event)
             self.completed.emit(candidates, stats)
+        except InterruptedError:
+            self.cancelled.emit()
         except Exception as exc:
-            self.failed.emit(analysis_error_message(exc))
+            if self.cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(analysis_error_message(exc))
 
 
 class _DownloadWorker(QThread):
@@ -197,7 +211,9 @@ class MainWindow(QMainWindow):
         self.extended_search.setEnabled(idle)
         self.download_button.setEnabled(idle and can_add)
         self.enqueue_button.setEnabled(can_add)
-        self.cancel_button.setEnabled(downloading and self.queue.active.state == "running" and not self._closing)
+        can_cancel_analysis = analyzing and not self.analyzer.cancel_event.is_set()
+        self.cancel_button.setEnabled(not self._closing and (can_cancel_analysis or (downloading and self.queue.active.state == "running")))
+        self.cancel_button.setText("Annulla analisi" if analyzing else "Annulla download")
         self.quality.setEnabled(can_add and self.candidates[row].kind == "HLS")
         job = self._selected_job()
         self.remove_button.setEnabled(not self._closing and job is not None and job.state not in {"running", "cancelling"})
@@ -254,10 +270,18 @@ class MainWindow(QMainWindow):
         self.analyzer = _AnalyzeWorker(url, self.extended_search.isChecked())
         self.analyzer.completed.connect(self.show_candidates)
         self.analyzer.failed.connect(self.show_error)
+        self.analyzer.cancelled.connect(self.analysis_cancelled)
         self.analyzer.finished.connect(self._refresh_controls)
         self.analyzer.start()
+        self._refresh_controls()
+
+    def analysis_cancelled(self):
+        self.status.setText("Analisi annullata.")
 
     def show_candidates(self, candidates, stats):
+        if self._closing or (self.analyzer is not None and self.analyzer.cancel_event.is_set()):
+            self.analysis_cancelled()
+            return
         self.candidates = list(candidates)
         self.table.setRowCount(len(self.candidates))
         for row, item in enumerate(self.candidates):
@@ -318,6 +342,11 @@ class MainWindow(QMainWindow):
         self._render_queue()
 
     def cancel_download(self):
+        if self.analyzer is not None and self.analyzer.isRunning():
+            self.analyzer.cancel()
+            self.status.setText("Annullamento analisi richiesto…")
+            self._refresh_controls()
+            return
         job = self.queue.active
         if job is not None and self.downloader and self.queue.request_cancel(job.id):
             self.downloader.cancel()
@@ -419,6 +448,8 @@ class MainWindow(QMainWindow):
         event.ignore()
         if was_closing:
             return
+        if self.analyzer and self.analyzer.isRunning():
+            self.analyzer.cancel()
         if self.downloader and self.downloader.isRunning():
             self.cancel_download()
         for worker in active_workers:
@@ -437,6 +468,9 @@ def main() -> int:
     if sys.argv[1:] == ["--browser-check"]:
         from .browser_probe import main as browser_main
         return browser_main()
+    if sys.argv[1:] == ["--sandbox-check"]:
+        from .sandbox_check import main as sandbox_main
+        return sandbox_main()
     application = QApplication.instance() or QApplication(sys.argv)
     window = MainWindow()
     window.show()

@@ -402,3 +402,36 @@ def test_response_type_takes_precedence_over_filename(monkeypatch, name, mime, e
     })())
     results = analyzer.analyze_url(url)
     assert [item.kind for item in results] == ([expected] if expected else [])
+
+
+def test_cancelled_analysis_does_not_open_network(monkeypatch):
+    from threading import Event
+    cancel = Event()
+    cancel.set()
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: pytest.fail("unexpected DNS"))
+    with pytest.raises(InterruptedError):
+        analyzer.analyze_url("https://site.example/watch", cancel_event=cancel)
+
+
+def test_analysis_cancellation_after_read_stops_crawl(monkeypatch):
+    from threading import Event
+    cancel = Event()
+    calls = []
+
+    class Response(FakeResponse):
+        def read(self, size=-1):
+            cancel.set()
+            return b'<a href="/next">next</a><video src="/video.mp4">'
+
+    class Opener:
+        def open(self, request, timeout=0):
+            calls.append(request.full_url)
+            return Response()
+
+    monkeypatch.setattr(analyzer, "validate_public_http_url", lambda url: url)
+    monkeypatch.setattr(analyzer, "_opener", lambda: Opener())
+    stats = analyzer.AnalysisStats()
+    with pytest.raises(InterruptedError):
+        analyzer.analyze_url("https://site.example/watch", max_pages=5, stats=stats, cancel_event=cancel)
+    assert len(calls) == 1
+    assert stats.failed == 0

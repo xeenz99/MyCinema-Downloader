@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from http.client import HTTPException
 import re
+from threading import Event
 from typing import Callable
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.error import HTTPError, URLError
@@ -170,6 +171,11 @@ def _same_origin(left: str, right: str) -> bool:
     return origin(a) == origin(b)
 
 
+def check_cancelled(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Analisi annullata.")
+
+
 def analyze_url(
     url: str,
     timeout: int = 12,
@@ -177,6 +183,7 @@ def analyze_url(
     max_depth: int = _DEPTH_LIMIT,
     on_warning: Callable[[str], None] | None = None,
     stats: AnalysisStats | None = None,
+    cancel_event: Event | None = None,
 ) -> list[MediaCandidate]:
     """Find explicit media references, optionally crawling a bounded same-origin set of pages.
 
@@ -187,6 +194,7 @@ def analyze_url(
     The initial URL still raises an error if it cannot be inspected.
     """
     stats = stats if stats is not None else AnalysisStats()
+    check_cancelled(cancel_event)
     first_url = urldefrag(validate_public_http_url(url))[0]
     page_budget = max(1, min(int(max_pages), _PAGE_LIMIT))
     depth_budget = max(0, min(int(max_depth), _DEPTH_LIMIT))
@@ -198,6 +206,7 @@ def analyze_url(
     opener = _opener()
 
     while pending and len(visited) < page_budget:
+        check_cancelled(cancel_event)
         page_url, depth = pending.popleft()
         page_url, _fragment = urldefrag(page_url)
         if page_url in visited:
@@ -210,7 +219,9 @@ def analyze_url(
                 safe_url,
                 headers={"User-Agent": "MyCinemaDownloader/0.1"},
             )
+            check_cancelled(cancel_event)
             with opener.open(request, timeout=timeout) as response:
+                check_cancelled(cancel_event)
                 final_url = validate_public_http_url(response.geturl())
                 content_type = response.headers.get_content_type().lower()
                 length_header = response.headers.get("Content-Length")
@@ -225,6 +236,7 @@ def analyze_url(
                     media = [MediaCandidate(final_url, "File video", content_type, size)]
                 elif content_type in {"text/html", "application/xhtml+xml"}:
                     body = response.read(_MAX_HTML_BYTES + 1)
+                    check_cancelled(cancel_event)
                     if len(body) > _MAX_HTML_BYTES:
                         stats.truncated_pages += 1
                     parser = _MediaHTMLParser()
@@ -233,6 +245,7 @@ def analyze_url(
                         stats.script_pages += 1
                     media = []
                     for item in parser.urls + _embedded_media_urls(parser.script_chunks):
+                        check_cancelled(cancel_event)
                         try:
                             absolute = validate_public_http_url(urljoin(final_url, item))
                         except ValueError:
@@ -240,6 +253,7 @@ def analyze_url(
                         media.append(MediaCandidate(absolute, _kind_for_url(absolute)))
                     if depth < depth_budget and _same_origin(first_url, final_url):
                         for link in parser.page_links:
+                            check_cancelled(cancel_event)
                             try:
                                 absolute = urldefrag(urljoin(final_url, link))[0]
                                 if absolute in queued or not _same_origin(first_url, absolute):
@@ -266,11 +280,15 @@ def analyze_url(
                     if item.url not in seen_media:
                         seen_media.add(item.url)
                         found.append(item)
+        except InterruptedError:
+            raise
         except (URLError, OSError, HTTPException, ValueError):
+            check_cancelled(cancel_event)
             stats.failed += 1
             if depth == 0:
                 raise
             if on_warning is not None:
                 on_warning("Una pagina secondaria non è raggiungibile o non è valida.")
 
+    check_cancelled(cancel_event)
     return found

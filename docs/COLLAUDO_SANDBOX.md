@@ -21,3 +21,7 @@ Il profilo spegne la rete, il reindirizzamento di clipboard, stampanti, microfon
 Riferimenti Microsoft:
 - https://learn.microsoft.com/it-it/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file
 - https://learn.microsoft.com/it-it/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-overview
+
+## Diagnostica guidata Alpha 7
+
+Dall'host, prima di aprire la sandbox, verificare con PowerShell `Test-NetConnection 1.1.1.1 -Port 443`: TcpTestSucceeded deve essere True. Nella sandbox, aprire PowerShell e lanciare `& 'C:\BrowserProbe\MyCinema-Downloader.exe' --sandbox-check`. Confermare solo se si è nella sandbox offline prevista. Il comando tenta una creazione esclusiva di un file vuoto temporaneo nella cartella mappata (rimuove il file se la scrittura è possibile), una connessione TCP senza dati al medesimo endpoint pubblico, poi esegue la fixture sintetica in un processo separato solo se le prime condizioni risultano quelle attese. Mostra i tre esiti e distingue gli errori indeterminati. Non è un'attestazione di isolamento; la connessione può fallire anche per motivi diversi dalla sandbox. Non sostituisce le verifiche manuali dei file personali, rete locale, DNS, hypervisor e reindirizzamenti. Nessuna modalità remota viene abilitata. I test unitari simulano le risposte di rete e non avviano Windows Sandbox.

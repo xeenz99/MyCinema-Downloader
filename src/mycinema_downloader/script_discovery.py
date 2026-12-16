@@ -5,12 +5,13 @@ No JavaScript execution, browser navigation, or automatic media download.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Event
 from html.parser import HTMLParser
 from http.client import HTTPException
 from urllib.error import URLError
 from urllib.parse import urldefrag, urljoin
 
-from .analyzer import MediaCandidate, _embedded_media_urls, _kind_for_url
+from .analyzer import MediaCandidate, _embedded_media_urls, _kind_for_url, check_cancelled
 from .controlled_fetch import ControlledFetcher, ResourceLimitError, _origin
 from .security import validate_public_http_url
 
@@ -49,16 +50,18 @@ class ScriptDiscovery:
     truncated: bool
 
 
-def discover_external_scripts(url: str) -> ScriptDiscovery:
+def discover_external_scripts(url: str, *, cancel_event: Event | None = None) -> ScriptDiscovery:
     """Inspect explicit same-origin JS resources through a single bounded session.
 
     Resolve quoted references against the containing HTML page, matching ordinary
     document-relative player URLs. This is heuristic, not JS module resolution.
     The caller must verify permission. No external-origin scripts are requested.
     """
+    check_cancelled(cancel_event)
     fetcher = ControlledFetcher(url)
     origin = _origin(url)
     page = fetcher.fetch(url)
+    check_cancelled(cancel_event)
     if page.content_type not in {"text/html", "application/xhtml+xml"}:
         raise ResourceLimitError("La risorsa iniziale non è una pagina HTML.")
     parser = _Scripts()
@@ -70,6 +73,7 @@ def discover_external_scripts(url: str) -> ScriptDiscovery:
     inspected = skipped = 0
     truncated = parser.truncated
     for source in parser.sources:
+        check_cancelled(cancel_event)
         try:
             address = urldefrag(urljoin(page.url, source))[0]
             if _origin(address) != origin:
@@ -79,14 +83,19 @@ def discover_external_scripts(url: str) -> ScriptDiscovery:
                 continue
             seen_scripts.add(address)
             script = fetcher.fetch(address)
+            check_cancelled(cancel_event)
             if script.content_type not in _JS_TYPES:
                 skipped += 1
                 continue
+        except InterruptedError:
+            raise
         except (URLError, OSError, HTTPException, ValueError):
+            check_cancelled(cancel_event)
             skipped += 1
             continue
         inspected += 1
         for item in _embedded_media_urls([script.body.decode("utf-8", errors="replace")]):
+            check_cancelled(cancel_event)
             try:
                 media = urldefrag(urljoin(page.url, item))[0]
                 if _origin(media) != origin or media in seen_media:
@@ -102,4 +111,5 @@ def discover_external_scripts(url: str) -> ScriptDiscovery:
                 candidates.append(MediaCandidate(media, _kind_for_url(media)))
         if truncated and len(candidates) >= MAX_CANDIDATES:
             break
+    check_cancelled(cancel_event)
     return ScriptDiscovery(tuple(candidates), inspected, skipped, truncated)
